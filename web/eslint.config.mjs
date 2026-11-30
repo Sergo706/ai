@@ -14,6 +14,7 @@ export default [
       "**/*.mjs",
       "**/*.cjs",
       "**/dist/**",
+      "content/**",
     ],
   }),
   {
