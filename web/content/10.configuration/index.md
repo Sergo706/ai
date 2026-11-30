@@ -116,7 +116,7 @@ Any `openai`-compatible SDK client (`chat.completions.create`) used for chat com
   :::
 
 :::field{name="redis" type="Redis | 'memory'" default="'memory'"}
-Pass an `ioredis` client for multi-replica Redis Streams, generated file downloads (`pdf_creator`, `create_styled_spreadsheet`), and shared caching. Defaults to an in-memory cache.
+Pass an `ioredis` client to share cached values, generated files, and run streams across replicas. Defaults to an in-memory cache.
 :::
 
 :::field{name="logger" type="Logger" default="consoleLogger()"}

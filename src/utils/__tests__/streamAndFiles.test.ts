@@ -435,3 +435,122 @@ describe("currenciesConvertor tool", () => {
     );
   });
 });
+
+describe("generated file tools in memory mode", () => {
+  const ONE_PAGE = {
+    filename: "report.pdf",
+    pages: [
+      {
+        operations: [
+          { type: "text", text: "Hello memory store", x: 40, y: 700, size: 14 },
+        ],
+      },
+    ],
+  };
+
+  const SHEET_DATA = [
+    { name: "Ada", score: 10 },
+    { name: "Grace", score: 20 },
+  ];
+
+  it("pdfCreator caches in memory, serves via readGeneratedFile, and recovers from corrupted cache entries", async () => {
+    const { pdfCreator } =
+      await import("~/tools/common-tools-handlers/pdfCreator.js");
+    const { readGeneratedFile: readFile } =
+      await import("~/utils/generatedFile.js");
+    const handler = pdfCreator();
+
+    const first = (await handler(ONE_PAGE, ctx)) as {
+      success: boolean;
+      filename: string;
+      downloadUrl: string;
+      sizeBytes: number;
+    };
+    const second = (await handler(ONE_PAGE, ctx)) as {
+      downloadUrl: string;
+      sizeBytes: number;
+    };
+
+    expect(first.success).toBe(true);
+    expect(first.filename).toBe("report.pdf");
+    expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+    expect(second.downloadUrl).toBe(first.downloadUrl);
+    expect(second.sizeBytes).toBe(first.sizeBytes);
+
+    const fileId = first.downloadUrl.slice("/api/files/".length);
+    const downloaded = await readFile(fileId);
+    expect(downloaded.ok).toBe(true);
+    if (downloaded.ok) {
+      expect(downloaded.file.filename).toBe("report.pdf");
+      expect(downloaded.file.mimeType).toBe("application/pdf");
+      expect(downloaded.file.buffer.subarray(0, 5).toString()).toBe("%PDF-");
+    }
+
+    const key = fileKey(fileId);
+    await harness.env.mod.cacheSet(key, "not valid json", 60_000);
+    const regenerated = (await handler(ONE_PAGE, ctx)) as {
+      success: boolean;
+      sizeBytes: number;
+    };
+    expect(regenerated.success).toBe(true);
+    expect(regenerated.sizeBytes).toBeGreaterThan(100);
+    expect(libLog.warn).toHaveBeenCalledWith(
+      { cacheKey: key },
+      "Discarding corrupted PDF cache entry.",
+    );
+  });
+
+  it("createStyledSpreadsheet caches in memory, serves via readGeneratedFile, and recovers from corrupted cache entries", async () => {
+    const { createStyledSpreadsheet } =
+      await import("~/tools/common-tools-handlers/createStyledSpreadsheet.js");
+    const { readGeneratedFile: readFile } =
+      await import("~/utils/generatedFile.js");
+    const handler = createStyledSpreadsheet();
+
+    const first = (await handler({ data: SHEET_DATA }, ctx)) as {
+      success: boolean;
+      filename: string;
+      downloadUrl: string;
+      sizeBytes: number;
+    };
+    const second = (await handler({ data: SHEET_DATA }, ctx)) as {
+      downloadUrl: string;
+      sizeBytes: number;
+    };
+
+    expect(first.success).toBe(true);
+    expect(first.filename).toBe("spreadsheet.xlsx");
+    expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+    expect(second.downloadUrl).toBe(first.downloadUrl);
+    expect(second.sizeBytes).toBe(first.sizeBytes);
+
+    const fileId = first.downloadUrl.slice("/api/files/".length);
+    expect(libLog.debug).toHaveBeenCalledWith(
+      { fileId },
+      "Spreadsheet cache HIT",
+    );
+
+    const downloaded = await readFile(fileId);
+    expect(downloaded.ok).toBe(true);
+    if (downloaded.ok) {
+      expect(downloaded.file.filename).toBe("spreadsheet.xlsx");
+      expect(downloaded.file.mimeType).toBe(
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      );
+      expect(downloaded.file.buffer.length).toBe(first.sizeBytes);
+    }
+
+    const key = fileKey(fileId);
+    await harness.env.mod.cacheSet(key, "not valid json", 60_000);
+    const regenerated = (await handler({ data: SHEET_DATA }, ctx)) as {
+      success: boolean;
+      sizeBytes: number;
+    };
+    expect(regenerated.success).toBe(true);
+    expect(regenerated.sizeBytes).toBeGreaterThan(1_000);
+    expect(libLog.warn).toHaveBeenCalledWith(
+      { cacheKey: key },
+      "Discarding corrupted spreadsheet cache entry.",
+    );
+  });
+});

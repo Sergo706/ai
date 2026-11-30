@@ -295,18 +295,39 @@ describe("pdfCreator", () => {
     expect(stored.filename).toBe("report.pdf");
   });
 
-  it("refuses to run against the in-memory store", async () => {
-    // Re-configure this process onto `MiniCache`, which is what a chat-only
-    // deployment gets. The handler is constructed after that switch.
+  it("falls back to the in-memory store and serves readable PDFs", async () => {
     const memory = await loadConfig({ dialect: "sqlite", logger: libLogger });
     try {
       const { pdfCreator } =
         await import("~/tools/common-tools-handlers/pdfCreator.js");
-      const result = await pdfCreator()(ONE_PAGE, ctx);
-      expect(errorOf(result)).toEqual({
-        code: "TOOL_DISABLED",
-        message: "This tool is currently not available",
-      });
+      const { readGeneratedFile } = await import("~/utils/generatedFile.js");
+      const handler = pdfCreator();
+
+      const first = (await handler(ONE_PAGE, ctx)) as {
+        success: boolean;
+        filename: string;
+        downloadUrl: string;
+        sizeBytes: number;
+      };
+      const second = (await handler(ONE_PAGE, ctx)) as {
+        downloadUrl: string;
+        sizeBytes: number;
+      };
+
+      expect(first.success).toBe(true);
+      expect(first.filename).toBe("report.pdf");
+      expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+      expect(second.downloadUrl).toBe(first.downloadUrl);
+      expect(second.sizeBytes).toBe(first.sizeBytes);
+
+      const fileId = first.downloadUrl.slice("/api/files/".length);
+      const downloaded = await readGeneratedFile(fileId);
+      expect(downloaded.ok).toBe(true);
+      if (downloaded.ok) {
+        expect(downloaded.file.filename).toBe("report.pdf");
+        expect(downloaded.file.mimeType).toBe("application/pdf");
+        expect(downloaded.file.buffer.subarray(0, 5).toString()).toBe("%PDF-");
+      }
     } finally {
       await memory.cleanup();
     }
@@ -395,7 +416,7 @@ describe("createStyledSpreadsheet", () => {
     expect(second.downloadUrl).toBe(first.downloadUrl);
     expect(libLog.debug).toHaveBeenCalledWith(
       { fileId: first.downloadUrl.slice("/api/files/".length) },
-      "Spreadsheet Redis cache HIT",
+      "Spreadsheet cache HIT",
     );
   });
 
@@ -412,7 +433,7 @@ describe("createStyledSpreadsheet", () => {
     };
     expect(regenerated.sizeBytes).toBeGreaterThan(1_000);
     expect(libLog.warn).toHaveBeenCalledWith(
-      { redisFileKey: key },
+      { cacheKey: key },
       "Discarding corrupted spreadsheet cache entry.",
     );
 
@@ -498,16 +519,41 @@ describe("createStyledSpreadsheet", () => {
     expect(stored.filename).toBe("spreadsheet.xlsx");
   });
 
-  it("refuses to run against the in-memory store", async () => {
+  it("falls back to the in-memory store and serves readable workbooks", async () => {
     const memory = await loadConfig({ dialect: "sqlite", logger: libLogger });
     try {
       const { createStyledSpreadsheet } =
         await import("~/tools/common-tools-handlers/createStyledSpreadsheet.js");
-      const result = await createStyledSpreadsheet()({ data: DATA }, ctx);
-      expect(errorOf(result)).toEqual({
-        code: "TOOL_DISABLED",
-        message: "This tool is currently not available",
-      });
+      const { readGeneratedFile } = await import("~/utils/generatedFile.js");
+      const handler = createStyledSpreadsheet();
+
+      const first = (await handler({ data: DATA }, ctx)) as {
+        success: boolean;
+        filename: string;
+        downloadUrl: string;
+        sizeBytes: number;
+      };
+      const second = (await handler({ data: DATA }, ctx)) as {
+        downloadUrl: string;
+        sizeBytes: number;
+      };
+
+      expect(first.success).toBe(true);
+      expect(first.filename).toBe("spreadsheet.xlsx");
+      expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+      expect(second.downloadUrl).toBe(first.downloadUrl);
+      expect(second.sizeBytes).toBe(first.sizeBytes);
+
+      const fileId = first.downloadUrl.slice("/api/files/".length);
+      const downloaded = await readGeneratedFile(fileId);
+      expect(downloaded.ok).toBe(true);
+      if (downloaded.ok) {
+        expect(downloaded.file.filename).toBe("spreadsheet.xlsx");
+        expect(downloaded.file.mimeType).toBe(
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        );
+        expect(downloaded.file.buffer.length).toBe(first.sizeBytes);
+      }
     } finally {
       await memory.cleanup();
     }
