@@ -123,7 +123,7 @@ export async function* streamFinalAnswer(
     yield {
       type: "error",
       message:
-        "I have gathered some information, but reached my internal processing limit before I could finish analyzing it. Please try asking a more specific question, and i will be happy to help.",
+        "I have gathered some information, but reached my internal processing limit before I could finish analyzing it. Please try asking a more specific question, and I will be happy to help.",
     };
   }
 }
