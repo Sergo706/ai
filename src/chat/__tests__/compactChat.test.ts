@@ -379,4 +379,97 @@ describe("compactHistory", () => {
       { role: "assistant", content: "the answer" },
     ]);
   });
+
+  it("appends the summary note to systemPrompt as one system message", async () => {
+    const pending = history([
+      { id: 1, role: "user", message: "first question" },
+      { id: 2, role: "assistant", message: "first answer" },
+      { id: 3, role: "user", message: "second question" },
+    ]);
+
+    const outcome = await compactHistory(
+      pending,
+      EMPTY_COMPACTION_STATE,
+      compaction({ keepRecentMessages: 1, tokenThreshold: 5 }),
+      () => Promise.resolve("a merged summary"),
+      "You are a helpful assistant.",
+    );
+
+    expect(outcome.messages).toEqual([
+      {
+        role: "system",
+        content:
+          "You are a helpful assistant.\n\n[System Note: Earlier conversation summary: a merged summary]",
+      },
+      { role: "user", content: "second question" },
+    ]);
+  });
+
+  it("merges an existing summary with systemPrompt when no compaction runs", async () => {
+    const pending = history([{ id: 2, role: "user", message: "follow up" }]);
+
+    const outcome = await compactHistory(
+      pending,
+      { summary: "earlier facts", throughMessageId: 1 },
+      compaction({ keepRecentMessages: 5, tokenThreshold: 10_000 }),
+      () => Promise.reject(new Error("should not summarize")),
+      "You are concise.",
+    );
+
+    expect(outcome.update.changed).toBe(false);
+    expect(outcome.messages).toEqual([
+      {
+        role: "system",
+        content:
+          "You are concise.\n\n[System Note: Earlier conversation summary: earlier facts]",
+      },
+      { role: "user", content: "follow up" },
+    ]);
+  });
+
+  it("emits only systemPrompt when no summary exists and excludes it from tokenThreshold", async () => {
+    const pending = history([
+      { id: 1, role: "user", message: "hi" },
+      { id: 2, role: "assistant", message: "hello" },
+    ]);
+    const longSystemPrompt = "instruction ".repeat(500);
+
+    const outcome = await compactHistory(
+      pending,
+      EMPTY_COMPACTION_STATE,
+      compaction({ keepRecentMessages: 1, tokenThreshold: 100 }),
+      () => Promise.reject(new Error("systemPrompt must not trigger compaction")),
+      longSystemPrompt,
+    );
+
+    expect(outcome.update.changed).toBe(false);
+    expect(outcome.messages).toEqual([
+      { role: "system", content: longSystemPrompt },
+      { role: "user", content: "hi" },
+      { role: "assistant", content: "hello" },
+    ]);
+  });
+
+  it("emits a standalone summary system message when systemPrompt is empty", async () => {
+    const pending = history([
+      { id: 1, role: "user", message: "a".repeat(200) },
+      { id: 2, role: "user", message: "latest" },
+    ]);
+
+    const outcome = await compactHistory(
+      pending,
+      EMPTY_COMPACTION_STATE,
+      compaction({ keepRecentMessages: 1, tokenThreshold: 5 }),
+      () => Promise.resolve("summary"),
+      "",
+    );
+
+    expect(outcome.messages).toEqual([
+      {
+        role: "system",
+        content: "[System Note: Earlier conversation summary: summary]",
+      },
+      { role: "user", content: "latest" },
+    ]);
+  });
 });

@@ -56,14 +56,28 @@ export function historyToMessages(
   ];
 }
 
+function formatSummaryNote(summary: string): string {
+  return `[System Note: Earlier conversation summary: ${summary}]`;
+}
+
 function summaryMessage(summary: string | null): ChatCompletionMessageParam[] {
   if (!summary) return [];
-  return [
-    {
-      role: "system",
-      content: `[System Note: Earlier conversation summary: ${summary}]`,
-    },
-  ];
+  return [{ role: "system", content: formatSummaryNote(summary) }];
+}
+
+function leadingSystemMessage(
+  systemPrompt: string | undefined,
+  summary: string | null,
+): ChatCompletionMessageParam[] {
+  const parts: string[] = [];
+  if (systemPrompt && systemPrompt.trim().length > 0) {
+    parts.push(systemPrompt);
+  }
+  if (summary) {
+    parts.push(formatSummaryNote(summary));
+  }
+  if (parts.length === 0) return [];
+  return [{ role: "system", content: parts.join("\n\n") }];
 }
 
 function buildSummaryPrompt(
@@ -98,10 +112,15 @@ function buildSummaryPrompt(
  * push the history past `tokenThreshold`. Returns the messages untouched when
  * the history already fits.
  *
+ * When `systemPrompt` is provided, any summary note is appended to that single
+ * `system` message instead of emitting a second `{ role: "system" }` entry.
+ * `systemPrompt` is never counted toward `tokenThreshold`.
+ *
  * @param history - The conversation so far, oldest first.
  * @param state - Where the previous summary ended.
  * @param compaction - Thresholds and how many messages to keep.
  * @param summarize - Performs the summary call, so the caller owns the model.
+ * @param systemPrompt - Optional system prompt to merge with the summary note.
  * @returns The messages to send, the estimated tokens, and the new watermark.
  */
 export async function compactHistory(
@@ -109,6 +128,7 @@ export async function compactHistory(
   state: CompactionState,
   compaction: Compaction,
   summarize: (prompt: string) => Promise<string>,
+  systemPrompt?: string,
 ): Promise<CompactionOutcome> {
   const { keepRecentMessages, tokenThreshold } = compaction;
 
@@ -120,15 +140,19 @@ export async function compactHistory(
   const recent = keepCount > 0 ? pending.slice(-keepCount) : [];
   const older = pending.slice(0, pending.length - recent.length);
 
-  const current: ChatCompletionMessageParam[] = [
+  const pendingMessages = pending.flatMap(historyToMessages);
+  const currentForEstimate: ChatCompletionMessageParam[] = [
     ...summaryMessage(state.summary),
-    ...pending.flatMap(historyToMessages),
+    ...pendingMessages,
   ];
-  const estimatedTokens = estimateMessagesTokens(current);
+  const estimatedTokens = estimateMessagesTokens(currentForEstimate);
 
   if (estimatedTokens <= budget || older.length === 0) {
     return {
-      messages: current,
+      messages: [
+        ...leadingSystemMessage(systemPrompt, state.summary),
+        ...pendingMessages,
+      ],
       estimatedTokens,
       update: { ...state, changed: false },
     };
@@ -136,15 +160,19 @@ export async function compactHistory(
 
   const summary = await summarize(buildSummaryPrompt(state.summary, older));
   const throughMessageId = older[older.length - 1].id;
+  const recentMessages = recent.flatMap(historyToMessages);
 
-  const compacted: ChatCompletionMessageParam[] = [
+  const compactedForEstimate: ChatCompletionMessageParam[] = [
     ...summaryMessage(summary),
-    ...recent.flatMap(historyToMessages),
+    ...recentMessages,
   ];
 
   return {
-    messages: compacted,
-    estimatedTokens: estimateMessagesTokens(compacted),
+    messages: [
+      ...leadingSystemMessage(systemPrompt, summary),
+      ...recentMessages,
+    ],
+    estimatedTokens: estimateMessagesTokens(compactedForEstimate),
     update: { summary, throughMessageId, changed: true },
   };
 }

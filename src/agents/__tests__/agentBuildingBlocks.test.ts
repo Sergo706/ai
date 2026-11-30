@@ -410,6 +410,65 @@ describe("composeMessages", () => {
       await env.cleanup();
     }
   });
+
+  it("merges a leading summary system message into the first system message", async () => {
+    const env = await boot();
+    try {
+      const messages = env.compose.composeMessages({
+        systemInstructions: "Be concise.",
+        userContext: "\n\nInformation about the user:\n- Locale: en-GB",
+        history: [
+          {
+            role: "system",
+            content: "[System Note: Earlier conversation summary: prior facts]",
+          },
+          { role: "user", content: "recent" },
+        ],
+        message: "now",
+      });
+
+      expect(messages).toEqual([
+        {
+          role: "system",
+          content:
+            "Be concise.\n\nInformation about the user:\n- Locale: en-GB\n\n[System Note: Earlier conversation summary: prior facts]",
+        },
+        { role: "user", content: "recent" },
+        { role: "user", content: "now" },
+      ]);
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("keeps the summary as the sole system message when no system prompt is set", async () => {
+    const env = await boot();
+    try {
+      const messages = env.compose.composeMessages({
+        systemInstructions: "",
+        userContext: "",
+        history: [
+          {
+            role: "system",
+            content: "[System Note: Earlier conversation summary: prior facts]",
+          },
+          { role: "user", content: "recent" },
+        ],
+        message: "now",
+      });
+
+      expect(messages).toEqual([
+        {
+          role: "system",
+          content: "[System Note: Earlier conversation summary: prior facts]",
+        },
+        { role: "user", content: "recent" },
+        { role: "user", content: "now" },
+      ]);
+    } finally {
+      await env.cleanup();
+    }
+  });
 });
 
 describe("FrameQueue", () => {

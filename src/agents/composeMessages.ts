@@ -31,12 +31,30 @@ export function composeMessages(args: {
   history: readonly ChatCompletionMessageParam[];
   message: string;
 }): ChatCompletionMessageParam[] {
+  const baseSystem = `${args.systemInstructions}${args.userContext}`;
+  const systemParts: string[] = [];
+  if (baseSystem.trim().length > 0) {
+    systemParts.push(baseSystem);
+  }
+
+  let historyStart = 0;
+  while (historyStart < args.history.length) {
+    const entry = args.history[historyStart];
+    if (entry.role !== "system" || typeof entry.content !== "string") break;
+    if (entry.content.trim().length > 0) {
+      systemParts.push(entry.content);
+    }
+    historyStart += 1;
+  }
+
+  const systemMessages: ChatCompletionMessageParam[] =
+    systemParts.length > 0
+      ? [{ role: "system", content: systemParts.join("\n\n") }]
+      : [];
+
   return [
-    {
-      role: "system",
-      content: `${args.systemInstructions}${args.userContext}`,
-    },
-    ...args.history,
+    ...systemMessages,
+    ...args.history.slice(historyStart),
     { role: "user", content: args.message },
   ];
 }
