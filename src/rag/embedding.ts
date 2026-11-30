@@ -1,9 +1,11 @@
 import { aiClients, getConfiguration } from "../config/config";
 
 /**
- * Embed text for storage, using `embeddingConfig.retrievalModel`.
+ * Embed text using `embeddingConfig.retrievalModel`.
  *
- * @param text - Text to embed.
+ * Use this for document chunks and RAG search queries.
+ *
+ * @param text - Document chunk or search query text.
  * @returns The embedding vector.
  * @throws If the model's width differs from `embeddingConfig.dimensions`.
  */
@@ -23,12 +25,12 @@ export async function generateEmbedding(text: string): Promise<number[]> {
 }
 
 /**
- * Embed a query for retrieval, using `embeddingConfig.matchingModel`.
+ * Embed text using `embeddingConfig.matchingModel`.
  *
- * A separate model is allowed because asymmetric search models expect queries
- * and documents to be embedded differently.
+ * Use this for semantic caching, saved user messages, and chunk deduplication.
+ * Do not compare these vectors against `retrievalModel` document chunks.
  *
- * @param text - Query to embed.
+ * @param text - Text to embed.
  * @returns The embedding vector.
  * @throws If the model's width differs from `embeddingConfig.dimensions`.
  */

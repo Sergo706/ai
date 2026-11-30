@@ -47,11 +47,11 @@ export interface AdaptiveFilterResult<C> {
  * stored. Only the accepted chunks' vectors come back, so a caller only pays to
  * embed what it keeps.
  *
- * @param queryVector - Embedding of the user's query.
- * @param incomingChunks - Freshly prepared chunks to consider.
- * @param accumulatedMatchingVectors - Vectors already stored for this document.
- * @param config - Coverage, limit and de-duplication thresholds.
- * @returns The accepted chunks plus the vectors that should be persisted.
+ * @param queryVector - Query embedding from `generateEmbedding`.
+ * @param incomingChunks - Prepared chunks from `prepareScrape`.
+ * @param accumulatedMatchingVectors - Existing matching vectors from `generateMatchingEmbedding`.
+ * @param config - Coverage, limit, and deduplication thresholds.
+ * @returns The accepted chunks and their matching vectors.
  */
 export async function filterAdaptiveChunks<C>(
   queryVector: number[],

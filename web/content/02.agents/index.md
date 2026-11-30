@@ -322,11 +322,11 @@ Reserved per-agent embedding override shape preserved on `agent.config`. Current
 ::collapsible{name="EmbeddingOptions properties"}
 :::field-group
 ::::field{name="retrievalModel" type="string"}
-Embedding model ID for document chunks.
+Embedding model ID for document chunks and RAG search queries.
 ::::
 
     ::::field{name="matchingModel" type="string"}
-    Embedding model ID for semantic message matching.
+Embedding model ID for semantic caching, user messages, and chunk deduplication.
     ::::
 
     ::::field{name="dimensions" type="number"}

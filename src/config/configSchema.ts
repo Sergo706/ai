@@ -108,9 +108,9 @@ export const configSchema = z.object({
     client: openai.optional(),
     /** Vector width; must match what the models return. */
     dimensions: z.number().nonnegative(),
-    /** Model used to embed queries for the semantic cache and retrieval. */
+    /** Model used for semantic caching, user messages, and chunk deduplication. */
     matchingModel: z.string(),
-    /** Model used to embed documents for storage. */
+    /** Model used for document chunks and RAG search queries. */
     retrievalModel: z.string(),
   }),
   /**

@@ -109,10 +109,10 @@ Any `openai`-compatible SDK client (`chat.completions.create`) used for chat com
 
 :::field{name="embeddingConfig" type="object" required}
 
-- `dimensions: number` — Vector width; verified at runtime on every embedding call and used by the initial migration.
-- `retrievalModel: string` — Model name for `generateEmbedding()` (document chunks).
-- `matchingModel: string` — Model name for `generateMatchingEmbedding()` (queries, semantic cache, adaptive dedupe).
-- `client?: OpenAI` — Optional separate OpenAI-compatible client for embeddings. Falls back to your main OpenAI client when omitted.
+- `dimensions: number` - Vector width; verified on every embedding call and used by the initial migration.
+- `retrievalModel: string` - Model for `generateEmbedding()`, used for document chunks and RAG search queries.
+- `matchingModel: string` - Model for `generateMatchingEmbedding()`, used for semantic caching, saved user messages, and chunk deduplication.
+- `client?: OpenAI` - Optional separate OpenAI-compatible client for embeddings. Falls back to your main OpenAI client when omitted.
   :::
 
 :::field{name="redis" type="Redis | 'memory'" default="'memory'"}

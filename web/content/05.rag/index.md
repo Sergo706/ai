@@ -5,7 +5,7 @@ navigation:
   icon: i-lucide-search
 seo:
   title: RAG & Vector Search — Riavzon AI
-  description: Learn how @riavzon/ai handles asymmetric embeddings, token-aware chunking, deduplicated document ingestion, semantic search, and adaptive chunk filtering.
+  description: Learn how @riavzon/ai handles retrieval and text-matching embeddings, token-aware chunking, deduplicated document ingestion, semantic search, and adaptive chunk filtering.
 ---
 
 `@riavzon/ai` ships a complete Retrieval-Augmented Generation (RAG) stack that works identically against PostgreSQL (`pgvector`) and SQLite (`sqlite-vec`). Every stage — from raw Markdown ingestion to hybrid retrieval and adaptive deduplication — is exported as a standalone building block so you can plug it into `createAgent()` via `search_db` and `get_document` or call it directly inside your own AI pipelines.
@@ -19,18 +19,18 @@ Raw Markdown / Files
   │     └─► saveUploadedScrappedFile()  SHA-256 content-hash dedupe + batch SQL insert
   │
   ├─► Document Search
-  │     ├─► searchDbDocs()          Zod-validated search (embeds query with retrievalModel)
-  │     └─► fetchRelevantChunks()   Top-K cosine distance query (SQL)
+  │     ├─► searchDbDocs()          Zod-validated search using retrievalModel
+  │     └─► fetchRelevantChunks()   Top-K vector search using retrievalModel vectors
   │
   └─► Matching & Deduplication
         └─► generateMatchingEmbedding()  matchingModel vectors
-              ├─► filterAdaptiveChunks() Coverage + near-duplicate filtering for live scrapes
-              └─► tryCachedReply()       Semantic cache lookup against persisted user messages
+              ├─► filterAdaptiveChunks() Relevance scoring + near-duplicate filtering
+              └─► tryCachedReply()       Semantic cache lookup on saved user messages
 ```
 
 ## Two-model embedding support
 
-Many modern embedding families (such as Jina v5, Nomic, BGE, Cohere, and Voyage) separate retrieval embeddings from text-matching/similarity embeddings. Configure `embeddingConfig` once in `configuration()`:
+Many embedding families (such as Jina v5, Nomic, BGE, Cohere, and Voyage) ship separate models for document search and text matching. Configure both in `configuration()`:
 
 ```ts [src/ai-config.ts]
 import OpenAI from "openai";
@@ -40,14 +40,23 @@ await configuration({
   openAiConfig: new OpenAI({ apiKey: process.env.OPENAI_API_KEY! }),
   db: "./app.sqlite",
   embeddingConfig: {
-    retrievalModel: "text-embedding-3-small", // Used by generateEmbedding() (prepareScrape, searchDbDocs)
-    matchingModel: "text-embedding-3-small", // Used by generateMatchingEmbedding() (filterAdaptiveChunks, semantic cache, user messages)
-    dimensions: 1536, // Verified at runtime on every call
+    retrievalModel: "text-embedding-3-small", // Document chunks and RAG search queries
+    matchingModel: "text-embedding-3-small", // Semantic cache, user messages, and chunk dedupe
+    dimensions: 1536, // Verified on every embedding call
   },
 });
 ```
 
-Both `generateEmbedding()` and `generateMatchingEmbedding()` validate that the provider's returned vector length equals `embeddingConfig.dimensions` and throw immediately on mismatch, preventing silent database corruption.
+Both `generateEmbedding()` and `generateMatchingEmbedding()` check that the returned vector matches `embeddingConfig.dimensions` and throw on a mismatch.
+
+::caution
+Do not mix `retrievalModel` and `matchingModel` vectors. They serve different tasks, not the document and query sides of the same search:
+
+- Use `generateEmbedding()` (`retrievalModel`) for document chunks **and** document search queries (`fetchRelevantChunks()`, `filterAdaptiveChunks()`).
+- Use `generateMatchingEmbedding()` (`matchingModel`) only for chat semantic caching, saved user messages, and chunk deduplication.
+
+If you configure two different models, comparing their vectors will not throw — even at the same `dimensions`. It will silently return meaningless similarity scores.
+::
 
 ::note
 If your database already contains embeddings and you change `embeddingConfig.dimensions`, you must recreate the vector columns (`document_chunks.embedding`, `messages.embedding`) and re-embed existing records.
