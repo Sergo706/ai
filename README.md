@@ -16,15 +16,15 @@ on first use, so a project that only needs chat installs only chat.
 
 ## Features
 
-| Area            | What it does                                                                                                |
-| --------------- | ----------------------------------------------------------------------------------------------------------- |
+| Area            | What it does                                                                                                     |
+| --------------- | ---------------------------------------------------------------------------------------------------------------- |
 | Agents          | One reusable agent built once, then turn after turn with tools, file attachments, memory, and structured output. |
-| Tool calling    | A bounded loop over rounds and calls, with caching, concurrency limits, and streamed tool events.           |
-| MCP             | Model Context Protocol servers become ordinary, executable tools.                                           |
-| RAG             | Chunking, embedding, adaptive filtering, and vector search on pgvector or `sqlite-vec`.                     |
-| Workflow agents | A budgeted, multi-stage loop for research-style tasks, with pluggable stage adapters.                       |
-| Runs            | Durable run records with leases, event logs, checkpoints, and crash recovery.                               |
-| Storage         | Kysely with SQLite or PostgreSQL, one schema, one API.                                                      |
+| Tool calling    | A bounded loop over rounds and calls, with caching, concurrency limits, and streamed tool events.                |
+| MCP             | Model Context Protocol servers become ordinary, executable tools.                                                |
+| RAG             | Chunking, embedding, adaptive filtering, and vector search on pgvector or `sqlite-vec`.                          |
+| Workflow agents | A budgeted, multi-stage loop for research-style tasks, with pluggable stage adapters.                            |
+| Runs            | Durable run records with leases, event logs, checkpoints, and crash recovery.                                    |
+| Storage         | Kysely with SQLite or PostgreSQL, one schema, one API.                                                           |
 
 ## Installation
 
