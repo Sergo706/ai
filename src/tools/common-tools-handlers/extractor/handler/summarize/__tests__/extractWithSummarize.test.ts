@@ -1,9 +1,9 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   AssetLikeHtmlFetchError,
   type ExtractedLinkContent,
 } from "@steipete/summarize-core/content";
+import { loadConfig } from "~~/test/test-utils/config";
 
 /**
  * The extraction layer is exercised against a stubbed client, not the real
@@ -405,5 +405,210 @@ describe("extractWithSummarize — deadline", () => {
     expect(!outcomes[0]?.ok && outcomes[0].error).toBeInstanceOf(
       ExtractionDeadlineError,
     );
+  });
+});
+
+describe("extractWithSummarize — direct media and non-HTML text routing", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("defaults mediaTranscript to prefer for direct audio/video and Loom URLs", async () => {
+    const mediaUrls = [
+      "https://cdn.example.com/episodes/ep1.mp3",
+      "https://cdn.example.com/videos/demo.mp4?token=abc",
+      "https://cdn.example.com/audio/clip.wav",
+      "https://cdn.example.com/live/stream.m3u8",
+      "https://www.loom.com/share/1234567890abcdef1234567890abcdef",
+    ];
+
+    for (const mediaUrl of mediaUrls) {
+      h.fetchLinkContent.mockReset();
+      h.fetchLinkContent.mockResolvedValue(
+        extracted({
+          url: mediaUrl,
+          content: "Transcript:\n" + "spoken words ".repeat(15),
+          transcriptSource: "yt-dlp",
+        }),
+      );
+
+      await extractWithSummarize(mediaUrl);
+
+      const [, callOpts] = h.fetchLinkContent.mock.calls[0] as [
+        string,
+        Record<string, unknown>,
+      ];
+      expect(callOpts.mediaTranscript).toBe("prefer");
+    }
+  });
+
+  it("keeps mediaTranscript auto for normal HTML pages and respects per-call overrides", async () => {
+    h.fetchLinkContent.mockResolvedValue(extracted());
+
+    await extractWithSummarize("https://example.com/blog/post");
+    expect(
+      (h.fetchLinkContent.mock.calls[0]?.[1] as Record<string, unknown>)
+        .mediaTranscript,
+    ).toBe("auto");
+
+    await extractWithSummarize("https://cdn.example.com/clip.mp3", {
+      mediaTranscript: "auto",
+      youtubeTranscript: "yt-dlp",
+      transcriptTimestamps: true,
+    });
+    expect(h.fetchLinkContent.mock.calls[1]?.[1]).toMatchObject({
+      mediaTranscript: "auto",
+      youtubeTranscript: "yt-dlp",
+      transcriptTimestamps: true,
+    });
+
+    // Explicit undefined in options must not wipe the resolved direct-media default.
+    await extractWithSummarize("https://cdn.example.com/clip.mp4", {
+      mediaTranscript: undefined,
+    });
+    expect(
+      (h.fetchLinkContent.mock.calls[2]?.[1] as Record<string, unknown>)
+        .mediaTranscript,
+    ).toBe("prefer");
+  });
+
+  it("forwards global extractor media and transcript defaults from configuration", async () => {
+    const env = await loadConfig({
+      overrides: {
+        extractor: {
+          mediaTranscript: "prefer",
+          youtubeTranscript: "web",
+          transcriptTimestamps: true,
+        },
+      },
+    });
+    try {
+      const mod = await import("../extractWithSummarize.js");
+      h.fetchLinkContent.mockResolvedValue(extracted());
+
+      await mod.extractWithSummarize("https://example.com/article");
+
+      expect(h.fetchLinkContent.mock.calls[0]?.[1]).toMatchObject({
+        mediaTranscript: "prefer",
+        youtubeTranscript: "web",
+        transcriptTimestamps: true,
+      });
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("falls back to direct text fetch on text/markdown, text/plain, and JSON rejections", async () => {
+    const markdownBody =
+      "# Riavzon AI Sitemap\n\n" +
+      "- [Agents](https://ai.riavzon.com/agents) — `Agent<T>` runtime guide.\n".repeat(
+        3,
+      );
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(markdownBody, {
+          status: 200,
+          headers: { "content-type": "text/markdown; charset=utf-8" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            openapi: "3.1.0",
+            info: { title: "Riavzon AI", description: "a".repeat(100) },
+          }),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+      );
+
+    h.fetchLinkContent
+      .mockRejectedValueOnce(
+        new AssetLikeHtmlFetchError(
+          "content-type",
+          "text/markdown; charset=utf-8",
+        ),
+      )
+      .mockRejectedValueOnce(
+        new AssetLikeHtmlFetchError("content-type", "application/json"),
+      );
+
+    const mdResult = await extractWithSummarize(
+      "https://ai.riavzon.com/sitemap.md",
+    );
+    expect(mdResult.title).toBe("Riavzon AI Sitemap");
+    expect(mdResult.content).toBe(markdownBody.trim());
+    expect(mdResult.fromTranscript).toBe(false);
+    expect(mdResult.truncated).toBe(false);
+
+    const jsonResult = await extractWithSummarize(
+      "https://ai.riavzon.com/openapi.json",
+    );
+    expect(jsonResult.title).toBe("https://ai.riavzon.com/openapi.json");
+    expect(JSON.parse(jsonResult.content)).toMatchObject({
+      openapi: "3.1.0",
+      info: { title: "Riavzon AI" },
+    });
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("enforces minCharacters and maxTextBytes on the direct text fallback path", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response("short", {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response("x".repeat(200), {
+          status: 200,
+          headers: { "content-type": "text/plain" },
+        }),
+      );
+
+    h.fetchLinkContent
+      .mockRejectedValueOnce(
+        new AssetLikeHtmlFetchError("content-type", "text/plain"),
+      )
+      .mockRejectedValueOnce(
+        new AssetLikeHtmlFetchError("content-type", "text/plain"),
+      );
+
+    await expect(
+      extractWithSummarize("https://example.com/tiny.txt", {
+        minCharacters: 50,
+      }),
+    ).rejects.toBeInstanceOf(ContentTooShortError);
+
+    const capped = await extractWithSummarize("https://example.com/big.txt", {
+      minCharacters: 10,
+      maxTextBytes: 40,
+    });
+    expect(capped.content).toBe("x".repeat(40));
+    expect(capped.truncated).toBe(true);
+  });
+
+  it("never calls raw text fallback for binary MIME types, SVG, or attachments", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+
+    for (const rejection of [
+      new AssetLikeHtmlFetchError("content-type", "application/pdf"),
+      new AssetLikeHtmlFetchError("content-type", "image/png"),
+      new AssetLikeHtmlFetchError("content-type", "image/svg+xml"),
+      new AssetLikeHtmlFetchError("content-type", "application/octet-stream"),
+      new AssetLikeHtmlFetchError("content-disposition", "attachment"),
+      new AssetLikeHtmlFetchError("binary-payload"),
+    ]) {
+      h.fetchLinkContent.mockRejectedValueOnce(rejection);
+      await expect(
+        extractWithSummarize("https://example.com/asset"),
+      ).rejects.toBeInstanceOf(NotExtractableError);
+    }
+
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

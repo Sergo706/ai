@@ -28,7 +28,7 @@ export async function extractManyWithSummarize(
         if (error instanceof NotExtractableError) {
           log.debug(
             { url, reason: error.reason },
-            "[summarize] Not HTML, skipping",
+            "[summarize] Not extractable, skipping",
           );
         } else {
           log.warn({ url, err: error }, "[summarize] Extraction failed");

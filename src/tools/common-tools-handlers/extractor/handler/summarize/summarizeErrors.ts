@@ -20,7 +20,7 @@ export class NotExtractableError extends Error {
   readonly reason: string;
 
   constructor(url: string, reason: string) {
-    super(`${url} is not HTML and cannot be extracted here (${reason}).`);
+    super(`${url} is not extractable text or supported media (${reason}).`);
     this.name = "NotExtractableError";
     this.url = url;
     this.reason = reason;

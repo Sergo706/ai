@@ -28,9 +28,12 @@ export type SummarizeOutcome =
   | { url: string; ok: false; error: unknown };
 
 export interface ExtractOptions extends FetchLinkContentOptions {
-  /** Overrides `SUMMARIZE_MIN_CONTENT_CHARACTERS` for one call. */
+  /** Overrides `config.extractor.minContentCharacters` for one call. */
   minCharacters?: number;
+  /** Overrides `config.extractor.deadlineMs` for one call. */
   deadlineMs?: number;
+  /** Overrides `config.extractor.maxTextBytes` for direct text/Markdown/JSON fetches. */
+  maxTextBytes?: number;
 }
 
 export interface LlmSummary {

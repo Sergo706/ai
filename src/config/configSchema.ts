@@ -143,6 +143,39 @@ export const configSchema = z.object({
       llmLength: z
         .enum(["short", "medium", "long", "xl", "xxl"])
         .default("medium"),
+      /**
+       * Default media transcription mode. When omitted, direct media URLs
+       * (`.mp3`, `.mp4`, `.wav`, `.m3u8`, etc.) and Loom links use `"prefer"`,
+       * while normal web pages use `"auto"`.
+       */
+      mediaTranscript: z.enum(["auto", "prefer"]).optional(),
+      /** Default YouTube transcript resolution strategy. */
+      youtubeTranscript: z
+        .enum(["auto", "web", "apify", "yt-dlp", "no-auto"])
+        .default("auto"),
+      /** Include timestamps in extracted media transcripts by default. */
+      transcriptTimestamps: z.boolean().default(false),
+      /** Maximum raw byte budget read for direct text/Markdown/JSON fetches. */
+      maxTextBytes: z
+        .number()
+        .int()
+        .min(1)
+        .default(10 * 1024 * 1024),
+      /** Maximum remote download size in bytes for media transcription (`SUMMARIZE_REMOTE_MEDIA_MAX_BYTES`). */
+      remoteMediaMaxBytes: z.number().int().min(1).optional(),
+      /** Optional cloud transcription provider credentials forwarded to `@steipete/summarize-core`. */
+      transcription: z
+        .object({
+          openaiApiKey: z.string().min(1).optional(),
+          groqApiKey: z.string().min(1).optional(),
+          geminiApiKey: z.string().min(1).optional(),
+          geminiModel: z.string().min(1).optional(),
+          deepgramApiKey: z.string().min(1).optional(),
+          assemblyaiApiKey: z.string().min(1).optional(),
+          elevenlabsApiKey: z.string().min(1).optional(),
+          falApiKey: z.string().min(1).optional(),
+        })
+        .optional(),
     })
     .optional()
     .prefault({}),

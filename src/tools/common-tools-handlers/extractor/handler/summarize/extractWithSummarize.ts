@@ -3,6 +3,11 @@ import {
   ExtractionDeadlineError,
   NotExtractableError,
 } from "./summarizeErrors";
+import {
+  extractAssetErrorContentType,
+  fetchRawTextContent,
+  isExtractableTextContentType,
+} from "./textFallback";
 import type { ExtractOptions, SummarizeExtraction } from "./types";
 import { summarizeClient } from "./client";
 import { trimmedOr, trimmedOrNull, usableContent } from "./utils";
@@ -18,10 +23,14 @@ type ContentPeer = typeof import("@steipete/summarize-core/content");
  * gets the documented defaults rather than a hard failure. Call-site options
  * win over both, which keeps a one-off override from mutating global state.
  *
- * @throws {NotExtractableError} when the payload is not HTML at all — a PDF,
- * image or archive. The library rejects those before extracting, so there is
- * nothing to retry: the caller should route the URL to a layer that can parse
- * it.
+ * Non-HTML text payloads (Markdown, plain text, JSON, YAML, CSV, XML) are
+ * fetched directly without HTML/Readability mangling. Direct media URLs
+ * (`.mp3`, `.mp4`, `.wav`, `.m3u8`, etc.) and Loom links automatically default
+ * `mediaTranscript` to `"prefer"` unless overridden.
+ *
+ * @throws {NotExtractableError} when the payload is binary or otherwise not
+ * extractable — a PDF, image, archive, attachment download, or unsupported
+ * media stream. The caller should route the URL to a layer that can parse it.
  * @throws {ContentTooShortError} when the page yields less than
  * `minCharacters` of text. Callers should treat that as "this layer found
  * nothing" and fall through to the next one.
@@ -39,21 +48,52 @@ export async function extractWithSummarize(
   const {
     minCharacters = extractor?.minContentCharacters ?? 80,
     deadlineMs = extractor?.deadlineMs ?? 0,
+    maxTextBytes = extractor?.maxTextBytes ?? 10 * 1024 * 1024,
     ...fetchOptions
   } = options;
 
+  const contentPeer = await loadPeer<ContentPeer>(
+    "@steipete/summarize-core/content",
+    "the extractor tool",
+  );
+
+  const timeoutMs = fetchOptions.timeoutMs ?? extractor?.timeoutMs ?? 120_000;
+  const maxCharacters =
+    fetchOptions.maxCharacters ??
+    extractor?.maxCharacters ??
+    Number.POSITIVE_INFINITY;
+
+  const format = fetchOptions.format ?? "markdown";
+  const cacheMode = fetchOptions.cacheMode ?? "default";
+
+  const youtubeTranscript =
+    fetchOptions.youtubeTranscript ?? extractor?.youtubeTranscript ?? "auto";
+
+  const transcriptTimestamps =
+    fetchOptions.transcriptTimestamps ??
+    extractor?.transcriptTimestamps ??
+    false;
+
+  const mediaTranscript =
+    fetchOptions.mediaTranscript ??
+    extractor?.mediaTranscript ??
+    (contentPeer.isDirectMediaUrl(url) || contentPeer.isLoomVideoUrl(url)
+      ? "prefer"
+      : "auto");
+
   const started = Date.now();
   const client = await summarizeClient();
+
   const pending = client.fetchLinkContent(url, {
-    timeoutMs: extractor?.timeoutMs ?? 120_000,
-    maxCharacters: extractor?.maxCharacters ?? Number.POSITIVE_INFINITY,
-    format: "markdown",
     markdownMode: "readability",
-    youtubeTranscript: "auto",
-    mediaTranscript: "auto",
-    transcriptTimestamps: false,
     throwOnAssetLikeHtmlError: true,
     ...fetchOptions,
+    timeoutMs,
+    maxCharacters,
+    format,
+    youtubeTranscript,
+    mediaTranscript,
+    transcriptTimestamps,
   });
   void pending.catch(() => undefined);
 
@@ -70,9 +110,13 @@ export async function extractWithSummarize(
 
   let extracted;
   try {
-    extracted = await (deadline === null
-      ? pending
-      : Promise.race([pending, deadline]));
+    try {
+      extracted = await (deadline === null
+        ? pending
+        : Promise.race([pending, deadline]));
+    } finally {
+      clearTimeout(timer);
+    }
   } catch (error: unknown) {
     if (error instanceof ExtractionDeadlineError) {
       log.warn(
@@ -81,20 +125,37 @@ export async function extractWithSummarize(
       );
       throw error;
     }
-    const { isAssetLikeHtmlFetchError } = await loadPeer<ContentPeer>(
-      "@steipete/summarize-core/content",
-      "the extractor tool",
-    );
-    if (isAssetLikeHtmlFetchError(error)) {
-      log.debug(
-        { url, reason: error.reason },
-        "[summarize] Payload is not extractable, handing off to the next layer",
-      );
-      throw new NotExtractableError(url, error.reason);
+    if (contentPeer.isAssetLikeHtmlFetchError(error)) {
+      const rejectedContentType =
+        error.reason === "content-type"
+          ? extractAssetErrorContentType(error)
+          : null;
+
+      if (isExtractableTextContentType(rejectedContentType)) {
+        log.debug(
+          { url, contentType: rejectedContentType },
+          "[summarize] Non-HTML text payload detected, fetching raw text directly",
+        );
+
+        extracted = await fetchRawTextContent(url, {
+          timeoutMs,
+          deadlineMs,
+          startedAtMs: started,
+          maxTextBytes,
+          maxCharacters,
+          cacheMode,
+          format,
+        });
+      } else {
+        log.debug(
+          { url, reason: error.reason },
+          "[summarize] Payload is not extractable, handing off to the next layer",
+        );
+        throw new NotExtractableError(url, error.reason);
+      }
+    } else {
+      throw error;
     }
-    throw error;
-  } finally {
-    clearTimeout(timer);
   }
 
   const { text, fromTranscript } = usableContent(extracted);

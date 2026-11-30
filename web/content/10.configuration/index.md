@@ -124,27 +124,63 @@ Any logger implementing `{ debug, info, warn, error, child }` — a `pino` insta
 :::
 ::
 
-### `extractor` options (optional)
+### Configure `extractor` options (optional)
 
-Configure defaults for the built-in `extractor` tool and standalone URL summarization helpers:
+Set global defaults for the built-in `extractor` tool and standalone URL extraction and summarization helpers under `configuration({ extractor })`:
 
-| Field                  | Type                                             | Default     | Description                                                                                             |
-| ---------------------- | ------------------------------------------------ | ----------- | ------------------------------------------------------------------------------------------------------- |
-| `ytDlpBin`             | `string`                                         | `undefined` | Custom path to `yt-dlp` binary for media extraction.                                                    |
-| `whisperCppBin`        | `string`                                         | `undefined` | Custom path to `whisper.cpp` binary for local transcription.                                            |
-| `whisperCppModelPath`  | `string`                                         | `undefined` | Path to a local Whisper model file.                                                                     |
-| `disableLocalWhisper`  | `boolean`                                        | `false`     | Disables local Whisper transcription fallback.                                                          |
-| `minContentCharacters` | `number`                                         | `80`        | Bodies shorter than this count as empty and fall through.                                               |
-| `timeoutMs`            | `number`                                         | `120_000`   | Per-URL HTTP/extraction timeout in milliseconds.                                                        |
-| `deadlineMs`           | `number`                                         | `0`         | Hard wall-clock cap per URL including transcription (`0` disables).                                     |
-| `maxCharacters`        | `number`                                         | `Infinity`  | Maximum characters passed downstream.                                                                   |
-| `llmMinCharacters`     | `number`                                         | `4_000`     | Minimum characters before `summarizeWithLlm()` calls the model (shorter bodies pass through untouched). |
-| `llmTemperature`       | `number`                                         | `0.2`       | Sampling temperature for `summarizeWithLlm()` calls (`0`–`2`).                                          |
-| `llmModel`             | `string`                                         | `undefined` | Default model ID for `summarizeWithLlm()` when `options.model` is omitted.                              |
-| `llmLength`            | `"short" \| "medium" \| "long" \| "xl" \| "xxl"` | `"medium"`  | Default summary length preset for `summarizeWithLlm()`.                                                 |
+| Field | Type | Default | Description |
+| --- | --- | --- | --- |
+| `ytDlpBin` | `string` | `undefined` | Custom path to the `yt-dlp` binary for media extraction. |
+| `whisperCppBin` | `string` | `undefined` | Custom path to the `whisper.cpp` binary for local transcription. |
+| `whisperCppModelPath` | `string` | `undefined` | Path to a local `whisper.cpp` GGML model file. |
+| `disableLocalWhisper` | `boolean` | `false` | Disables local `whisper.cpp` transcription fallback. |
+| `mediaTranscript` | `"auto" \| "prefer"` | `undefined` | Default media transcription mode. When omitted, direct audio/video URLs (`.mp3`, `.mp4`, `.wav`, `.m3u8`) and Loom links use `"prefer"`, while standard web pages use `"auto"`. |
+| `youtubeTranscript` | `"auto" \| "web" \| "apify" \| "yt-dlp" \| "no-auto"` | `"auto"` | Default YouTube transcript resolution strategy. |
+| `transcriptTimestamps` | `boolean` | `false` | Includes timestamps in extracted media transcripts by default. |
+| `minContentCharacters` | `number` | `80` | Treats extracted bodies shorter than this threshold as empty and throws `ContentTooShortError`. |
+| `timeoutMs` | `number` | `120_000` | Per-URL HTTP and extraction timeout in milliseconds. |
+| `deadlineMs` | `number` | `0` | Hard wall-clock cap per URL including transcription (`0` disables the cap). |
+| `maxCharacters` | `number` | `Infinity` | Maximum character count returned downstream. |
+| `maxTextBytes` | `number` | `10_485_760` (10 MiB) | Maximum raw byte budget read for direct non-HTML text, Markdown, and JSON fetches. |
+| `remoteMediaMaxBytes` | `number` | `undefined` | Maximum remote media download size in bytes forwarded as `SUMMARIZE_REMOTE_MEDIA_MAX_BYTES` to `@steipete/summarize-core`. |
+| `transcription` | `object` | `undefined` | Optional cloud transcription credentials forwarded to `@steipete/summarize-core`: `openaiApiKey`, `groqApiKey`, `geminiApiKey`, `geminiModel`, `deepgramApiKey`, `assemblyaiApiKey`, `elevenlabsApiKey`, and `falApiKey`. |
+| `llmMinCharacters` | `number` | `4_000` | Minimum characters before `summarizeWithLlm()` calls the model (shorter bodies pass through untouched). |
+| `llmTemperature` | `number` | `0.2` | Sampling temperature for `summarizeWithLlm()` calls (`0`–`2`). |
+| `llmModel` | `string` | `undefined` | Default model ID for `summarizeWithLlm()` when `options.model` is omitted. |
+| `llmLength` | `"short" \| "medium" \| "long" \| "xl" \| "xxl"` | `"medium"` | Default summary length preset for `summarizeWithLlm()`. |
+
+Pass local media binaries or cloud transcription keys when you extract direct audio, video, or Loom URLs:
+
+```ts [src/ai-config.ts]
+import OpenAI from "openai";
+import { configuration } from "@riavzon/ai";
+
+await configuration({
+  db: "./app.sqlite",
+  openAiConfig: new OpenAI({ apiKey: process.env.OPENAI_API_KEY }),
+  embeddingConfig: {
+    dimensions: 1536,
+    retrievalModel: "text-embedding-3-small",
+    matchingModel: "text-embedding-3-small",
+  },
+  extractor: {
+    ytDlpBin: "/usr/local/bin/yt-dlp",
+    whisperCppBin: "/usr/local/bin/whisper-cli",
+    whisperCppModelPath: "/models/ggml-small.bin",
+    maxTextBytes: 5 * 1024 * 1024,
+    transcription: {
+      groqApiKey: process.env.GROQ_API_KEY,
+    },
+  },
+});
+```
 
 ::note
 The `llm*` fields (`llmMinCharacters`, `llmTemperature`, `llmModel`, `llmLength`) apply only to the standalone `summarizeWithLlm()` and `withLlmSummary()` helpers. The built-in `extractor()` tool does not run LLM summarization. See [Extract and summarize URLs directly](/tools/built-in-tools#extract-and-summarize-urls-directly).
+::
+
+::tip
+`@steipete/summarize-core` enforces `remoteMediaMaxBytes` (`SUMMARIZE_REMOTE_MEDIA_MAX_BYTES`) on podcast media downloads. Direct media downloads routed through `yt-dlp` do not enforce this byte cap, so set `extractor.deadlineMs` when you want a strict upper bound on remote video or audio transcription.
 ::
 
 ### `runs` options (optional)

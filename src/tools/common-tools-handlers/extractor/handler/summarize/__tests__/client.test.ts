@@ -185,4 +185,62 @@ describe("summarizeClient", () => {
       await env.cleanup();
     }
   });
+
+  it("omits remoteMediaMaxBytes and transcription when unset", async () => {
+    const env = await bootClient();
+    try {
+      await env.client.summarizeClient();
+
+      const opts = optionsOf();
+      const procEnv = opts.env as Record<string, string | undefined>;
+      expect(procEnv).not.toHaveProperty("SUMMARIZE_REMOTE_MEDIA_MAX_BYTES");
+      expect(opts).not.toHaveProperty("transcription");
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("forwards remoteMediaMaxBytes through SUMMARIZE_REMOTE_MEDIA_MAX_BYTES", async () => {
+    const env = await bootClient({ remoteMediaMaxBytes: 25_000_000 });
+    try {
+      await env.client.summarizeClient();
+
+      const procEnv = optionsOf().env as Record<string, string | undefined>;
+      expect(procEnv.SUMMARIZE_REMOTE_MEDIA_MAX_BYTES).toBe("25000000");
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("forwards configured transcription keys without overriding unset ones", async () => {
+    const env = await bootClient({
+      transcription: {
+        groqApiKey: "gsk-test",
+        openaiApiKey: "sk-test",
+        geminiModel: "gemini-2.5-flash",
+      },
+    });
+    try {
+      await env.client.summarizeClient();
+
+      expect(optionsOf().transcription).toStrictEqual({
+        groqApiKey: "gsk-test",
+        openaiApiKey: "sk-test",
+        geminiModel: "gemini-2.5-flash",
+      });
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("omits transcription option when an empty transcription object is passed", async () => {
+    const env = await bootClient({ transcription: {} });
+    try {
+      await env.client.summarizeClient();
+
+      expect(optionsOf()).not.toHaveProperty("transcription");
+    } finally {
+      await env.cleanup();
+    }
+  });
 });
