@@ -438,7 +438,8 @@ describe("compactHistory", () => {
       pending,
       EMPTY_COMPACTION_STATE,
       compaction({ keepRecentMessages: 1, tokenThreshold: 100 }),
-      () => Promise.reject(new Error("systemPrompt must not trigger compaction")),
+      () =>
+        Promise.reject(new Error("systemPrompt must not trigger compaction")),
       longSystemPrompt,
     );
 

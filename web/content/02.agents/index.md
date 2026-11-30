@@ -326,8 +326,9 @@ Embedding model ID for document chunks and RAG search queries.
 ::::
 
     ::::field{name="matchingModel" type="string"}
+
 Embedding model ID for semantic caching, user messages, and chunk deduplication.
-    ::::
+::::
 
     ::::field{name="dimensions" type="number"}
     Vector dimension count.
