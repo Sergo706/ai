@@ -130,7 +130,11 @@ export async function GET(
     heartbeatMs: 10_000,
     isRunAlive: async () => {
       const latest = await getRunById(runId);
-      return latest?.status === "running";
+      if (!latest) return false;
+      return (
+        latest.status === "running" ||
+        (latest.status === "interrupted" && latest.checkpoint !== null)
+      );
     },
   });
 
