@@ -1,4 +1,7 @@
-import type { ToolLoopOptions } from "../../types/ToolExecutionTypes";
+import type {
+  AgentEvent,
+  ToolLoopOptions,
+} from "../../types/ToolExecutionTypes";
 import type { ChatCompletion } from "openai/resources";
 import { runToolRounds } from "./runRounds";
 import { responseUnavailableError } from "./errors";
@@ -6,7 +9,19 @@ import { responseUnavailableError } from "./errors";
 export async function completeFinalAnswer(
   options: ToolLoopOptions,
 ): Promise<ChatCompletion> {
-  const { completedCompletion, finalRequest } = await runToolRounds(options);
+  const { emit } = options;
+
+  const roundOptions: ToolLoopOptions = emit
+    ? {
+        ...options,
+        emit: (event: AgentEvent) => {
+          if (event.type !== "chunk") emit(event);
+        },
+      }
+    : options;
+
+  const { completedCompletion, finalRequest } =
+    await runToolRounds(roundOptions);
 
   if (completedCompletion) {
     return completedCompletion;

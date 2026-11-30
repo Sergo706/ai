@@ -41,7 +41,70 @@ describe("completeFinalAnswer", () => {
   it("returns the loop's own completion when it finished naturally", async () => {
     const natural = completion();
     h.runToolRounds.mockResolvedValue({ completedCompletion: natural });
+
     await expect(completeFinalAnswer(options())).resolves.toBe(natural);
+    expect(h.runToolRounds.mock.calls[0]?.[0]?.emit).toBeUndefined();
+  });
+
+  it("suppresses chunk events on emit while forwarding tool, reasoning, and progress events", async () => {
+    const emit = vi.fn();
+    const natural = completion();
+    h.runToolRounds.mockImplementation((opts: ToolLoopOptions) => {
+      opts.emit?.({ type: "reasoning", round: 0, delta: "thinking" });
+      opts.emit?.({
+        type: "tool_start",
+        id: "call_1",
+        name: "lookup",
+        callIndex: 1,
+        callTotal: 1,
+      });
+      opts.emit?.({
+        type: "agent_progress",
+        agent: "research",
+        state: "running",
+      });
+      opts.emit?.({
+        type: "tool_end",
+        id: "call_1",
+        name: "lookup",
+        ok: true,
+        durationMs: 5,
+        preview: '{"ok":true}',
+        callIndex: 1,
+        callTotal: 1,
+      });
+      opts.emit?.({ type: "chunk", text: "early streamed answer" });
+      return Promise.resolve({ completedCompletion: natural });
+    });
+
+    const result = await completeFinalAnswer(options({ emit }));
+
+    expect(result).toBe(natural);
+    expect(emit.mock.calls.map((call) => call[0])).toEqual([
+      { type: "reasoning", round: 0, delta: "thinking" },
+      {
+        type: "tool_start",
+        id: "call_1",
+        name: "lookup",
+        callIndex: 1,
+        callTotal: 1,
+      },
+      {
+        type: "agent_progress",
+        agent: "research",
+        state: "running",
+      },
+      {
+        type: "tool_end",
+        id: "call_1",
+        name: "lookup",
+        ok: true,
+        durationMs: 5,
+        preview: '{"ok":true}',
+        callIndex: 1,
+        callTotal: 1,
+      },
+    ]);
   });
 
   it("makes the synthesis call when the budget ran out", async () => {

@@ -204,6 +204,175 @@ describe("runJsonTurn", () => {
     }
   });
 
+  it("forwards tool, reasoning, and validated chunk events without duplicating chunk text", async () => {
+    const env = await boot();
+    try {
+      const raw = JSON.stringify({ answer: "from-tool" });
+      const create = vi
+        .fn()
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield {
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    reasoning_content: "check record",
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: "call_1",
+                        type: "function",
+                        function: { name: "lookup", arguments: '{"id":"1"}' },
+                      },
+                    ],
+                  },
+                  finish_reason: "tool_calls",
+                },
+              ],
+            };
+          })(),
+        )
+        .mockResolvedValueOnce(
+          (async function* () {
+            yield {
+              choices: [
+                {
+                  index: 0,
+                  delta: { content: raw },
+                  finish_reason: "stop",
+                },
+              ],
+            };
+          })(),
+        );
+      const llm = { client: { chat: { completions: { create } } } };
+
+      const seenInExtension: string[] = [];
+      const seenInEmit: unknown[] = [];
+      const trace = new env.TraceCollector([
+        {
+          apply(event) {
+            seenInExtension.push(event.type);
+          },
+          toTrace() {
+            return { observedEvents: [...seenInExtension] };
+          },
+        },
+      ]);
+
+      const stream = await env.jsonTurn.runJsonTurn({
+        loopOptions: loopOptions(llm as never, {
+          availableTools: [
+            {
+              type: "function",
+              function: {
+                name: "lookup",
+                description: "Look up a record",
+                parameters: {
+                  type: "object",
+                  properties: { id: { type: "string" } },
+                },
+              },
+            },
+          ],
+          handlers: { lookup: () => ({ ok: true }) },
+          emit: (event: unknown) => {
+            seenInEmit.push(event);
+          },
+        }),
+        client: llm.client as never,
+        chat: { temperature: 0.2, maxTokens: 100 },
+        model: "test-model",
+        messages: [{ role: "user", content: "hi" }],
+        json: { schema },
+        trace,
+        finish: (_status, extra) =>
+          Promise.resolve({ structured: extra.structured } as never),
+        conversationId: 1,
+      });
+
+      const result = await stream.done;
+      expect(result.structured).toEqual({ answer: "from-tool" });
+      expect(seenInEmit).toEqual([
+        { type: "reasoning", round: 0, delta: "check record" },
+        expect.objectContaining({ type: "tool_start", name: "lookup" }),
+        expect.objectContaining({ type: "tool_end", name: "lookup", ok: true }),
+        { type: "chunk", text: raw },
+      ]);
+      expect(seenInExtension).toEqual([
+        "reasoning",
+        "tool_start",
+        "tool_end",
+        "chunk",
+      ]);
+      expect(trace.fullResponse).toBe(raw);
+      expect(trace.toTrace()).toMatchObject({
+        reasoning: [{ round: 0, text: "check record" }],
+        observedEvents: ["reasoning", "tool_start", "tool_end", "chunk"],
+      });
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("does not emit unvalidated chunk events when an early tool-round answer fails schema validation", async () => {
+    const env = await boot();
+    try {
+      const create = vi.fn().mockResolvedValueOnce(
+        (async function* () {
+          yield {
+            choices: [
+              {
+                index: 0,
+                delta: { content: "not valid json" },
+                finish_reason: "stop",
+              },
+            ],
+          };
+        })(),
+      );
+      const llm = { client: { chat: { completions: { create } } } };
+
+      const seenInEmit: unknown[] = [];
+      const trace = new env.TraceCollector();
+
+      await expect(
+        env.jsonTurn.runJsonTurn({
+          loopOptions: loopOptions(llm as never, {
+            availableTools: [
+              {
+                type: "function",
+                function: {
+                  name: "lookup",
+                  description: "Look up a record",
+                  parameters: { type: "object", properties: {} },
+                },
+              },
+            ],
+            handlers: { lookup: () => ({ ok: true }) },
+            emit: (event: unknown) => {
+              seenInEmit.push(event);
+            },
+          }),
+          client: llm.client as never,
+          chat: { temperature: 0.2, maxTokens: 100 },
+          model: "test-model",
+          messages: [{ role: "user", content: "hi" }],
+          json: { schema, maxRetries: 0 },
+          trace,
+          finish: () => Promise.resolve({} as never),
+          conversationId: 1,
+        }),
+      ).rejects.toThrow(SyntaxError);
+
+      expect(seenInEmit).toEqual([]);
+      expect(trace.fullResponse).toBe("");
+    } finally {
+      await env.cleanup();
+    }
+  });
+
   it("omits the chunk frame when the model returned nothing", async () => {
     const env = await boot();
     try {

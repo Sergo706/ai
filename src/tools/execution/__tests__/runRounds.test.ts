@@ -4,6 +4,7 @@ import type {
   ToolLoopOptions,
 } from "~~/src/types/ToolExecutionTypes.js";
 import { RequestAbortedError } from "../errors.js";
+import { executeToolLoop } from "../executeToolLoop.js";
 import { runToolRounds } from "../runRounds.js";
 
 /* ------------------------------------------------------------------ */
@@ -650,5 +651,72 @@ describe("runToolRounds — concurrency", () => {
       .filter((call) => call[0].type === "tool_start")
       .map((call) => (call[0] as { callTotal: number }).callTotal);
     expect(totals).toEqual([2, 2, 2]);
+  });
+});
+
+describe("executeToolLoop — non-streaming emit semantics", () => {
+  it("returns an early streamed answer while suppressing chunk events and forwarding tool, reasoning, and progress events", async () => {
+    const events: AgentEvent[] = [];
+    const { client, create } = scriptedClient([
+      [
+        {
+          reasoning: "checking search first",
+          toolCalls: [
+            { index: 0, id: "call_1", name: "search", args: '{"q":"btc"}' },
+          ],
+          finish: "tool_calls",
+        },
+      ],
+      [
+        { reasoning: "synthesizing" },
+        { content: "early " },
+        { content: "answer", finish: "stop" },
+      ],
+    ]);
+
+    const completion = await executeToolLoop({
+      ...base({
+        client,
+        emit: (event) => {
+          events.push(event);
+        },
+        handlers: {
+          search: (_args, ctx) => {
+            ctx.emit?.({
+              type: "agent_progress",
+              agent: "searcher",
+              state: "running",
+            });
+            return { price: 42 };
+          },
+        },
+      }),
+      stream: false,
+    });
+
+    expect(create).toHaveBeenCalledTimes(2);
+    expect(completion.choices[0]?.message.content).toBe("early answer");
+    expect(completion.choices[0]?.finish_reason).toBe("stop");
+    expect(events).toEqual([
+      { type: "reasoning", round: 0, delta: "checking search first" },
+      {
+        type: "tool_start",
+        id: "call_1",
+        name: "search",
+        args: { q: "btc" },
+        callIndex: 1,
+        callTotal: 1,
+      },
+      { type: "agent_progress", agent: "searcher", state: "running" },
+      expect.objectContaining({
+        type: "tool_end",
+        id: "call_1",
+        name: "search",
+        ok: true,
+        callIndex: 1,
+        callTotal: 1,
+      }),
+      { type: "reasoning", round: 1, delta: "synthesizing" },
+    ]);
   });
 });

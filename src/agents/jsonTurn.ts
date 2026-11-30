@@ -5,6 +5,7 @@ import type {
 import type { z } from "zod";
 import { RequestAbortedError, executeToolLoop } from "../tools/execution";
 import type {
+  AgentEvent,
   Chat,
   ToolLoopClient,
   ToolLoopOptions,
@@ -63,8 +64,14 @@ export async function runJsonTurn<TStructured>(args: {
   };
 
   try {
+    const forward = (event: AgentEvent): void => {
+      trace.apply(event);
+      loopOptions.emit?.(event);
+    };
+
     const completion: ChatCompletion = await executeToolLoop({
       ...loopOptions,
+      emit: forward,
       stream: false,
       body: { ...loopOptions.body, response_format: { type: "json_object" } },
     });
@@ -92,7 +99,11 @@ export async function runJsonTurn<TStructured>(args: {
         }),
     });
 
-    if (raw !== "") trace.apply({ type: "chunk", text: raw });
+    if (raw !== "") {
+      const chunk: AgentEvent = { type: "chunk", text: raw };
+      trace.apply(chunk);
+      loopOptions.emit?.(chunk);
+    }
 
     stopLeaseHeartbeat();
     const result = await finish("finished", {
