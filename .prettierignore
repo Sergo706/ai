@@ -4,6 +4,9 @@ coverage
 # Standalone UI: keep its HTML and inline scripts manually formatted.
 /data-pipeline/public/
 
+# Docs MDC content: Prettier breaks Nuxt Content MDC syntax and layout.
+/web/content/
+
 # Dependencies, caches, and generated build output in all workspaces.
 **/node_modules/
 **/.pnpm-store/
