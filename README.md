@@ -18,7 +18,7 @@ on first use, so a project that only needs chat installs only chat.
 
 | Area            | What it does                                                                                                |
 | --------------- | ----------------------------------------------------------------------------------------------------------- |
-| Agents          | One reusable agent built once, then turn after turn with tools, attachments, memory, and structured output. |
+| Agents          | One reusable agent built once, then turn after turn with tools, file attachments, memory, and structured output. |
 | Tool calling    | A bounded loop over rounds and calls, with caching, concurrency limits, and streamed tool events.           |
 | MCP             | Model Context Protocol servers become ordinary, executable tools.                                           |
 | RAG             | Chunking, embedding, adaptive filtering, and vector search on pgvector or `sqlite-vec`.                     |
@@ -105,10 +105,11 @@ const { text, toolsUsed } = await agent.complete({
 await agent.close();
 ```
 
-Each turn is one of two shapes. `agent.chat()` returns a stream of typed frames
-that you forward as Server-Sent Events, WebSocket messages, or terminal output.
-`agent.complete()` drains the same stream and resolves with the final result, so
-a script and an HTTP handler share one code path.
+Each turn is one of two shapes. `agent.chat()` resolves to `{ frames, done }`: a
+stream of typed frames you forward as Server-Sent Events, WebSocket messages, or
+terminal output, plus the final result promise. `agent.complete()` drains that
+stream and returns the final result, so a script and an HTTP handler share one
+code path.
 
 Tools come from three places: the built-in set, your own `ToolSpec` objects, and
 MCP servers. A spec builds a fresh handler per request, so it can capture the
@@ -116,9 +117,10 @@ user, the conversation, or a connection that only exists for that turn.
 
 Some built-in tools have their own optional peer. `calculator` uses `mathjs`,
 `currencies_convertor` uses `easy-currencies`, `create_styled_spreadsheet` uses
-`exceljs`, and `pdf_creator` uses `pdf-lib` and `@pdf-lib/fontkit`. Install the
-peer of any built-in tool you enable, or the tool returns a tool error explaining
-that the dependency is missing.
+`exceljs`, `pdf_creator` uses `pdf-lib` and `@pdf-lib/fontkit`, and `extractor`
+uses `@steipete/summarize-core`. Install the peer of any built-in tool you
+enable, or the tool returns a tool error explaining that the dependency is
+missing.
 
 The type argument on `ToolSpec` names the host metadata the factory reads.
 
@@ -333,9 +335,10 @@ a client that attaches late sees the same sequence as one that never left.
 
 ## Configuration
 
-`configuration()` accepts the database, the OpenAI client, embedding dimensions
-and models, a cache backend, and a logger. Only `db`, `openAiConfig`, and
-`embeddingConfig` are required; everything else has a default.
+`configuration()` accepts the database, the OpenAI client, embedding models and
+dimensions, an optional separate embeddings client, a cache backend, a logger,
+and `extractor` settings. Only `db`, `openAiConfig`, and `embeddingConfig` are
+required; everything else has a default.
 
 Tuning for leases, registry retention, event logs, and the recovery sweep lives
 under `runs` and falls back to defaults derived from the lease itself, so
@@ -344,7 +347,7 @@ mirror those settings as `RUNS_*` for deployments that prefer them.
 
 ## Documentation
 
-Full documentation, guides & examples at https://ai.riavzon.com
+Full documentation, guides & examples at [ai.riavzon.com](https://ai.riavzon.com).
 
 ## License
 
