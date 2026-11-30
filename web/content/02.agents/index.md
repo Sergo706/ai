@@ -75,7 +75,7 @@ Default host-defined metadata merged with per-turn `input.meta` before calling e
 :::
 
 :::field{name="trace" type="readonly TraceExtension<Record<string, unknown>>[]"}
-Custom trace extensions that observe every `AgentEvent` and merge extra fields into `ChatTurnResult.trace`.
+Custom trace extensions that observe every `AgentEvent` and merge extra fields into `ChatTurnResult.trace`. Keep extensions passed to a shared `createAgent()` stateless, because the runtime reuses the same instances across concurrent turns (see [Trace Collection & Abort Control](/sse/trace-and-abort)).
 :::
 ::
 
