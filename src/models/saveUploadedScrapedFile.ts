@@ -117,7 +117,10 @@ export async function saveUploadedScrappedFile<T>(
       const read = await readSource(source);
       if (!read) continue;
       const data = read.text;
-      const documentHash = generateHash(data);
+      const documentHash =
+        userId !== undefined
+          ? generateHash(`${userId.length.toString()}:${userId}:${data}`)
+          : generateHash(data);
 
       const existing = await db
         .selectFrom("documents")
