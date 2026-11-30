@@ -10,6 +10,18 @@ seo:
 
 Standard single-prompt tool loops are great for interactive chat, but deep research, competitive analysis, or multi-source audits require explicit stages, deduplicated intent tracking, hard termination guarantees, and durable mid-run checkpoints. `AgenticWorkflowLoop` is a typed, budget-enforced state machine built specifically for those workflows.
 
+## Choose the right pattern
+
+`runWorkflow()` and `AgenticWorkflowLoop` serve different roles. `runWorkflow()` adds durability—leases, heartbeats, checkpoints, and crash recovery—around any async function. `AgenticWorkflowLoop` is an optional discovery-and-evaluation engine you run inside `runWorkflow()` when a task cannot follow a fixed script.
+
+| Pattern                                      | Use it when                                                                                                  | Examples                                                          |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `createAgent()`                              | You want an interactive chat turn or bounded tool-calling loop.                                              | Support chat, Q&A over docs, single-turn reports                  |
+| `runWorkflow()` alone                        | The steps are known up front and every item must run in order.                                               | Fixed-list price monitors, scheduled site audits, batch jobs      |
+| `AgenticWorkflowLoop` inside `runWorkflow()` | The job must search, judge evidence sufficiency, generate follow-up queries, and stop once it knows enough.  | Deep research, market-wide price discovery, competitive analysis  |
+
+Skip `AgenticWorkflowLoop` for deterministic pipelines. Running a plain checkpointed loop inside [`runWorkflow()`](/runs/checkpoints-and-workflows) avoids extra evaluator LLM calls and keeps execution predictable.
+
 ## Lifecycle stages
 
 Every `AgenticWorkflowLoop` run progresses through six deterministic steps, stopping early as soon as the `evaluator` declares evidence sufficient, a budget hits its ceiling, no new sources remain, or `signal` aborts:
