@@ -38,6 +38,7 @@ interface Tools {
   calculator: typeof import("~/tools/common-tools-handlers/calculator.js").calculator;
   searchDb: typeof import("~/tools/common-tools-handlers/searchDb.js").searchDb;
   getDocument: typeof import("~/tools/common-tools-handlers/getDocument.js").getDocument;
+  listDocuments: typeof import("~/tools/common-tools-handlers/listDocuments.js").listDocuments;
 }
 
 interface Harness {
@@ -67,6 +68,7 @@ async function boot(): Promise<Harness> {
     ...(await import("~/tools/common-tools-handlers/calculator.js")),
     ...(await import("~/tools/common-tools-handlers/searchDb.js")),
     ...(await import("~/tools/common-tools-handlers/getDocument.js")),
+    ...(await import("~/tools/common-tools-handlers/listDocuments.js")),
   };
   return { env, db: env.mod.getDb(), tools, fake };
 }
@@ -410,6 +412,213 @@ describe("searchDb tool", () => {
       "u1 revenue",
       "u2 revenue",
     ]);
+  });
+});
+
+describe("listDocuments tool", () => {
+  it("returns an empty page when the user has no documents", async () => {
+    const result = await harness.tools.listDocuments("u-1")({}, ctx);
+
+    expect(result).toStrictEqual({
+      documents: [],
+      total: 0,
+      limit: 20,
+      offset: 0,
+      hasMore: false,
+    });
+  });
+
+  it("lists only the caller's documents newest-first with chunkCount and bounded preview", async () => {
+    const { db, tools } = harness;
+    const olderId = await seedDocument(db, {
+      title: "Older report",
+      rawContent: "First\n\n   line   with   extra spaces",
+      userId: "u-1",
+      chunks: [
+        {
+          index: 0,
+          text: "c0",
+          embedding: embeddingVector("c0", DIMENSIONS),
+        },
+        {
+          index: 1,
+          text: "c1",
+          embedding: embeddingVector("c1", DIMENSIONS),
+        },
+      ],
+    });
+    const newerId = await seedDocument(db, {
+      title: "Newer brief",
+      rawContent: "abcdefghij".repeat(30),
+      userId: "u-1",
+    });
+    // Another user's document and an unowned document must stay invisible.
+    await seedDocument(db, { title: "Other user", userId: "u-2" });
+    await seedDocument(db, { title: "Unowned", userId: null });
+
+    const result = (await tools.listDocuments("u-1")({}, ctx)) as {
+      documents: {
+        id: number;
+        title: string;
+        createdAt: string;
+        chunkCount: number;
+        preview: string;
+      }[];
+      total: number;
+      limit: number;
+      offset: number;
+      hasMore: boolean;
+    };
+
+    expect(result.total).toBe(2);
+    expect(result.limit).toBe(20);
+    expect(result.offset).toBe(0);
+    expect(result.hasMore).toBe(false);
+    expect(result.documents.map((d) => d.id)).toStrictEqual([newerId, olderId]);
+
+    expect(result.documents[0]).toMatchObject({
+      id: newerId,
+      title: "Newer brief",
+      chunkCount: 0,
+      preview: `${"abcdefghij".repeat(20)}...`,
+    });
+    expect(result.documents[0]?.createdAt.length).toBeGreaterThan(0);
+
+    expect(result.documents[1]).toMatchObject({
+      id: olderId,
+      title: "Older report",
+      chunkCount: 2,
+      preview: "First line with extra spaces",
+    });
+  });
+
+  it("paginates with limit and offset and reports hasMore accurately", async () => {
+    const { db, tools } = harness;
+    const ids: number[] = [];
+    for (let i = 1; i <= 5; i += 1) {
+      ids.push(
+        await seedDocument(db, {
+          title: `Doc ${String(i)}`,
+          rawContent: `Body ${String(i)}`,
+          userId: "u-1",
+        }),
+      );
+    }
+
+    const page1 = (await tools.listDocuments("u-1")(
+      { limit: 2, offset: 0 },
+      ctx,
+    )) as {
+      documents: { id: number }[];
+      total: number;
+      limit: number;
+      offset: number;
+      hasMore: boolean;
+    };
+    expect(page1.documents.map((d) => d.id)).toStrictEqual([ids[4], ids[3]]);
+    expect(page1.total).toBe(5);
+    expect(page1.limit).toBe(2);
+    expect(page1.offset).toBe(0);
+    expect(page1.hasMore).toBe(true);
+
+    const page2 = (await tools.listDocuments("u-1")(
+      { limit: 2, offset: 2 },
+      ctx,
+    )) as {
+      documents: { id: number }[];
+      hasMore: boolean;
+    };
+    expect(page2.documents.map((d) => d.id)).toStrictEqual([ids[2], ids[1]]);
+    expect(page2.hasMore).toBe(true);
+
+    const page3 = (await tools.listDocuments("u-1")(
+      { limit: 2, offset: 4 },
+      ctx,
+    )) as {
+      documents: { id: number }[];
+      hasMore: boolean;
+    };
+    expect(page3.documents.map((d) => d.id)).toStrictEqual([ids[0]]);
+    expect(page3.hasMore).toBe(false);
+
+    const pastEnd = await tools.listDocuments("u-1")(
+      { limit: 2, offset: 10 },
+      ctx,
+    );
+    expect(pastEnd).toStrictEqual({
+      documents: [],
+      total: 5,
+      limit: 2,
+      offset: 10,
+      hasMore: false,
+    });
+  });
+
+  it("respects custom defaultLimit, maxLimit, and previewChars options", async () => {
+    const { db, tools } = harness;
+    await seedDocument(db, {
+      title: "First",
+      rawContent: "Hidden body",
+      userId: "u-1",
+    });
+    await seedDocument(db, {
+      title: "Second",
+      rawContent: "Hidden body 2",
+      userId: "u-1",
+    });
+
+    const page = (await tools.listDocuments("u-1", {
+      defaultLimit: 1,
+      maxLimit: 5,
+      previewChars: 0,
+    })({}, ctx)) as {
+      documents: { title: string; preview: string }[];
+      limit: number;
+      hasMore: boolean;
+    };
+    expect(page.limit).toBe(1);
+    expect(page.hasMore).toBe(true);
+    expect(page.documents).toHaveLength(1);
+    expect(page.documents[0]?.title).toBe("Second");
+    expect(page.documents[0]?.preview).toBe("");
+
+    const tooWide = await tools.listDocuments("u-1", { maxLimit: 5 })(
+      { limit: 6 },
+      ctx,
+    );
+    expect(toolErrorOf(tooWide)).toEqual({
+      code: "VALIDATION_ERROR",
+      message: "limit must be at most 5.",
+    });
+  });
+
+  it("rejects out-of-range or non-integer pagination arguments", async () => {
+    const { tools } = harness;
+    for (const invalid of [
+      { limit: 0 },
+      { limit: 101 },
+      { limit: 1.5 },
+      { offset: -1 },
+      { offset: "0" },
+    ]) {
+      expect(
+        toolErrorOf(await tools.listDocuments("u-1")(invalid, ctx)).code,
+      ).toBe("VALIDATION_ERROR");
+    }
+  });
+
+  it("reports LIST_DOCUMENTS_FAILED when the query throws", async () => {
+    const isolated = await boot();
+    try {
+      await isolated.db.schema.dropTable("documents").execute();
+      const result = await isolated.tools.listDocuments("u-1")({}, ctx);
+      expect(toolErrorOf(result)).toEqual({
+        code: "LIST_DOCUMENTS_FAILED",
+        message: "Unable to list documents.",
+      });
+    } finally {
+      await isolated.env.cleanup();
+    }
   });
 });
 

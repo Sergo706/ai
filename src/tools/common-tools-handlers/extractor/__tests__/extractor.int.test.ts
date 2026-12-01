@@ -142,10 +142,58 @@ const PNG_BYTES = Buffer.from([
   0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
 ]);
 
+const ANTHEM_VTT = `WEBVTT
+
+00:00:00.000 --> 00:00:05.000
+Hail to the Chief we have chosen for the nation,
+
+00:00:05.000 --> 00:00:10.000
+Hail to the Chief! We salute him, one and all.
+`;
+
+const KEYNOTE_VTT = `WEBVTT
+
+00:00:00.000 --> 00:00:05.000
+Welcome to the distributed systems keynote covering consensus protocols,
+
+00:00:05.000 --> 00:00:10.000
+fencing tokens, and crash recovery across replicated services.
+`;
+
+const HTML_ARTICLE_WITH_AUDIO_TRACK = `<!doctype html>
+<html>
+<head><title>President of the United States</title></head>
+<body>
+<article>
+<h1>President of the United States</h1>
+<p>The president of the United States is the head of state and head of government of the United States. The president directs the executive branch of the federal government and is the commander-in-chief of the United States Armed Forces.</p>
+<p>Article II of the Constitution establishes the executive branch of the federal government and vests executive power in the president, who is elected indirectly through the Electoral College to a four-year term.</p>
+<audio controls src="/anthem.ogg">
+  <track kind="captions" srclang="en" label="English" src="/anthem.vtt" default>
+</audio>
+</article>
+</body>
+</html>`;
+
+const HTML_VIDEO_ONLY_WITH_TRACK = `<!doctype html>
+<html>
+<head><title>Keynote Video</title></head>
+<body>
+<main>
+  <video controls src="/keynote.mp4">
+    <track kind="captions" srclang="en" label="English" src="/keynote.vtt" default>
+  </video>
+</main>
+</body>
+</html>`;
+
+const isCi = process.env.CI === "true" || process.env.CI === "1";
+
 describe("extractor", () => {
   let server: http.Server;
   let baseUrl = "";
   let env: LoadedConfig | undefined;
+  let articleWithAudioTrackHits = 0;
 
   beforeAll(async () => {
     server = http.createServer((req, res) => {
@@ -207,6 +255,37 @@ describe("extractor", () => {
           });
           res.end("a".repeat(200));
           return;
+        case "/article-with-audio-track":
+          articleWithAudioTrackHits += 1;
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.end(HTML_ARTICLE_WITH_AUDIO_TRACK);
+          return;
+        case "/anthem.vtt":
+          res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8" });
+          res.end(ANTHEM_VTT);
+          return;
+        case "/video-only-with-track":
+          res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+          res.end(HTML_VIDEO_ONLY_WITH_TRACK);
+          return;
+        case "/keynote.vtt":
+          res.writeHead(200, { "Content-Type": "text/vtt; charset=utf-8" });
+          res.end(KEYNOTE_VTT);
+          return;
+        case "/slow": {
+          const timer = setTimeout(() => {
+            if (!res.writableEnded) {
+              res.writeHead(200, {
+                "Content-Type": "text/html; charset=utf-8",
+              });
+              res.end(HTML_BODY);
+            }
+          }, 10_000);
+          req.on("close", () => {
+            clearTimeout(timer);
+          });
+          return;
+        }
         default:
           res.writeHead(404, { "Content-Type": "text/plain" });
           res.end("not found");
@@ -361,10 +440,102 @@ describe("extractor", () => {
       await import("../handler/summarize/extractWithSummarize.js");
 
     const result = await extractWithSummarize(`${baseUrl}/large.txt`);
+
     expect(result.truncated).toBe(true);
     expect(result.raw.content).toBe("word ".repeat(24));
     expect(result.content).toBe("word ".repeat(24).trim());
     expect(result.characters).toBe(119);
+  });
+
+  it("returns the HTML article instead of a decorative embedded audio <track> caption", async () => {
+    env = await loadConfig({ dialect: "sqlite" });
+    const { extractWithSummarize } =
+      await import("../handler/summarize/extractWithSummarize.js");
+
+    const hitsBefore = articleWithAudioTrackHits;
+    const result = await extractWithSummarize(
+      `${baseUrl}/article-with-audio-track`,
+    );
+
+    expect(articleWithAudioTrackHits - hitsBefore).toBe(1);
+    expect(result.fromTranscript).toBe(false);
+    expect(result.transcriptSource).toBeNull();
+    expect(result.content).toContain("head of state and head of government");
+    expect(result.content).toContain("Article II of the Constitution");
+    expect(result.content).not.toContain("Hail to the Chief");
+  });
+
+  it("preserves embedded <track> captions on video-only HTML pages", async () => {
+    env = await loadConfig({ dialect: "sqlite" });
+    const { extractWithSummarize } =
+      await import("../handler/summarize/extractWithSummarize.js");
+
+    const result = await extractWithSummarize(
+      `${baseUrl}/video-only-with-track`,
+    );
+
+    expect(result.fromTranscript).toBe(true);
+    expect(result.transcriptSource).toBe("embedded");
+    expect(result.content).toContain("distributed systems keynote");
+    expect(result.content).toContain("fencing tokens");
+  });
+
+  it("still returns the embedded <track> caption when mediaTranscript is prefer", async () => {
+    env = await loadConfig({ dialect: "sqlite" });
+    const { extractWithSummarize } =
+      await import("../handler/summarize/extractWithSummarize.js");
+
+    const result = await extractWithSummarize(
+      `${baseUrl}/article-with-audio-track`,
+      { mediaTranscript: "prefer" },
+    );
+
+    expect(result.fromTranscript).toBe(true);
+    expect(result.transcriptSource).toBe("embedded");
+    expect(result.content).toContain("Hail to the Chief");
+  });
+
+  it("aborts an in-flight HTTP extraction promptly via AbortSignal", async () => {
+    env = await loadConfig({ dialect: "sqlite" });
+    const { extractWithSummarize } =
+      await import("../handler/summarize/extractWithSummarize.js");
+    const { extractor } = await import("../extractor.js");
+    const { RequestAbortedError } =
+      await import("../../../execution/errors.js");
+
+    const controller = new AbortController();
+    setTimeout(() => {
+      controller.abort();
+    }, 50);
+
+    const startedAt = Date.now();
+    await expect(
+      extractWithSummarize(`${baseUrl}/slow`, {
+        signal: controller.signal,
+        timeoutMs: 10_000,
+        deadlineMs: 10_000,
+      }),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(Date.now() - startedAt).toBeLessThan(2_000);
+
+    const toolController = new AbortController();
+    setTimeout(() => {
+      toolController.abort();
+    }, 50);
+
+    const toolStartedAt = Date.now();
+    await expect(
+      extractor(false)(
+        { urls: [`${baseUrl}/slow`] },
+        {
+          toolCallId: "abort-int-1",
+          callIndex: 1,
+          callTotal: 1,
+          signal: toolController.signal,
+        },
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(Date.now() - toolStartedAt).toBeLessThan(2_000);
   });
 });
 
@@ -506,5 +677,49 @@ describe.skipIf(localMedia === null)(
       expect(result.content.toLowerCase()).toContain("fellow americans");
       expect(result.content.toLowerCase()).toContain("country can do for you");
     });
+  },
+);
+
+describe.skipIf(isCi)(
+  "extractor — live Wikipedia pages (skipped in CI)",
+  () => {
+    let env: LoadedConfig | undefined;
+
+    afterEach(async () => {
+      await env?.cleanup();
+      env = undefined;
+    });
+
+    it("extracts the real Wikipedia article for President_of_the_United_States instead of Hail to the Chief lyrics", async () => {
+      env = await loadConfig({ dialect: "sqlite" });
+      const { extractWithSummarize } =
+        await import("../handler/summarize/extractWithSummarize.js");
+
+      const result = await extractWithSummarize(
+        "https://en.wikipedia.org/wiki/President_of_the_United_States",
+      );
+
+      expect(result.fromTranscript).toBe(false);
+      expect(result.transcriptSource).toBeNull();
+      expect(result.characters).toBeGreaterThan(5_000);
+      expect(result.content).toContain("President of the United States");
+      expect(result.content.toLowerCase()).toContain("executive branch");
+      expect(result.content.toLowerCase()).toContain("head of state");
+    }, 30_000);
+
+    it("extracts the real Wikipedia article for List_of_presidents_of_the_United_States", async () => {
+      env = await loadConfig({ dialect: "sqlite" });
+      const { extractWithSummarize } =
+        await import("../handler/summarize/extractWithSummarize.js");
+
+      const result = await extractWithSummarize(
+        "https://en.wikipedia.org/wiki/List_of_presidents_of_the_United_States",
+      );
+
+      expect(result.fromTranscript).toBe(false);
+      expect(result.characters).toBeGreaterThan(5_000);
+      expect(result.content).toContain("George Washington");
+      expect(result.content).toContain("Donald Trump");
+    }, 30_000);
   },
 );

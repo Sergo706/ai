@@ -1,6 +1,14 @@
-import type { ExtractedLinkContent } from "@steipete/summarize-core/content";
+import type {
+  ExtractedLinkContent,
+  FetchLinkContentOptions,
+} from "@steipete/summarize-core/content";
 import type { SummaryLength } from "@steipete/summarize-core/prompts";
 import { getConfiguration } from "../../../../../config/config";
+import {
+  RequestAbortedError,
+  throwIfAborted,
+} from "../../../../execution/errors";
+import { ExtractionDeadlineError } from "./summarizeErrors";
 
 /**
  * Pick the most useful body the library produced.
@@ -72,7 +80,79 @@ export function resolveLength(
   requested: SummaryLength | undefined,
 ): SummaryLength {
   if (requested && VALID_LENGTHS.includes(requested)) return requested;
-
   const configured = getConfiguration().extractor?.llmLength ?? "medium";
   return VALID_LENGTHS.find((length) => length === configured) ?? "medium";
+}
+
+/**
+ * Returns the embedded caption `<track>` URL when an HTML page's body was
+ * replaced by a decorative `<audio>`/`<video>` caption track rather than an
+ * explicit video-player page or a `"prefer"` transcript request.
+ */
+export function embeddedTrackHijackUrl(
+  extracted: ExtractedLinkContent,
+  mediaTranscript: FetchLinkContentOptions["mediaTranscript"],
+): string | null {
+  if (mediaTranscript === "prefer") return null;
+  if (extracted.diagnostics.strategy !== "html") return null;
+  if (extracted.transcriptSource !== "embedded") return null;
+  if (extracted.diagnostics.embeddedVideo?.used) return null;
+
+  const trackUrl = extracted.transcriptMetadata?.trackUrl;
+  return typeof trackUrl === "string" && trackUrl.length > 0 ? trackUrl : null;
+}
+
+/**
+ * Races an extraction promise against the remaining per-URL deadline and
+ * caller `AbortSignal`, cleaning up timers and abort listeners on exit.
+ */
+export async function raceWithBudget<T>(
+  pending: Promise<T>,
+  url: string,
+  deadlineMs: number,
+  startedAtMs: number,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  void pending.catch(() => undefined);
+  throwIfAborted(signal);
+
+  const remainingMs =
+    deadlineMs > 0 ? deadlineMs - (Date.now() - startedAtMs) : 0;
+  if (deadlineMs > 0 && remainingMs <= 0) {
+    throw new ExtractionDeadlineError(url, deadlineMs);
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
+  const racers: Promise<T>[] = [pending];
+
+  if (deadlineMs > 0) {
+    racers.push(
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new ExtractionDeadlineError(url, deadlineMs));
+        }, remainingMs);
+      }),
+    );
+  }
+
+  if (signal) {
+    racers.push(
+      new Promise<never>((_, reject) => {
+        onAbort = () => {
+          reject(new RequestAbortedError());
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
+      }),
+    );
+  }
+
+  try {
+    return await (racers.length === 1 ? pending : Promise.race(racers));
+  } finally {
+    clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
+  }
 }

@@ -4,6 +4,7 @@ import type {
 } from "@steipete/summarize-core/content";
 import { getConfiguration } from "../../../../../config/config";
 import { loadPeer } from "../../../../../utils/loadPeerDepend";
+import { createExtractionFetch } from "./fetch";
 
 type ContentPeer = typeof import("@steipete/summarize-core/content");
 
@@ -73,6 +74,7 @@ export async function summarizeClient(): Promise<LinkPreviewClient> {
   const transcription = configuredTranscription();
   const options: LinkPreviewClientOptions = {
     env: clientEnv(),
+    fetch: createExtractionFetch(),
     ytDlpPath: YT_DLP_PATH ?? null,
     scrapeWithFirecrawl: null,
     ...(transcription ? { transcription } : {}),

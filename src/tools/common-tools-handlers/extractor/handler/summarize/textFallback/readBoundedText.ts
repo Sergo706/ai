@@ -17,9 +17,18 @@ export async function readBoundedTextBytes(
   response: Response,
   url: string,
   maxTextBytes: number,
+  signal?: AbortSignal,
 ): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (signal?.aborted) {
+    void response.body?.cancel().catch(() => undefined);
+    throw new DOMException("The operation was aborted.", "AbortError");
+  }
+
   if (!response.body) {
     const raw = new Uint8Array(await response.arrayBuffer());
+    if (signal?.aborted) {
+      throw new DOMException("The operation was aborted.", "AbortError");
+    }
     if (looksLikeBinaryBytes(raw)) {
       throw new NotExtractableError(url, "binary-payload");
     }
@@ -37,9 +46,20 @@ export async function readBoundedTextBytes(
   let totalBytes = 0;
   let truncated = false;
 
+  const onAbort = () => {
+    void reader.cancel().catch(() => undefined);
+  };
+  signal?.addEventListener("abort", onAbort, { once: true });
+
   try {
     for (;;) {
+      if (signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
       const { value, done } = await reader.read();
+      if (signal?.aborted) {
+        throw new DOMException("The operation was aborted.", "AbortError");
+      }
       if (done) break;
       if (value.byteLength === 0) continue;
 
@@ -80,6 +100,7 @@ export async function readBoundedTextBytes(
       totalBytes += value.byteLength;
     }
   } finally {
+    signal?.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
 

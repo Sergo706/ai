@@ -97,6 +97,22 @@ export const documentParams = z.object({
     ),
 });
 
+export const listDocumentsParams = z.object({
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Maximum number of documents to return (1–100, default 20)."),
+  offset: z
+    .number()
+    .int()
+    .min(0)
+    .optional()
+    .describe("Zero-based offset for pagination (default 0)."),
+});
+
 const styleSchema = z.object({
   font: z
     .object({

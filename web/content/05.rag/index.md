@@ -8,7 +8,7 @@ seo:
   description: Learn how @riavzon/ai handles retrieval and text-matching embeddings, token-aware chunking, deduplicated document ingestion, semantic search, and adaptive chunk filtering.
 ---
 
-`@riavzon/ai` ships a complete Retrieval-Augmented Generation (RAG) stack that works identically against PostgreSQL (`pgvector`) and SQLite (`sqlite-vec`). Every stage — from raw Markdown ingestion to hybrid retrieval and adaptive deduplication — is exported as a standalone building block so you can plug it into `createAgent()` via `search_db` and `get_document` or call it directly inside your own AI pipelines.
+`@riavzon/ai` ships a complete Retrieval-Augmented Generation (RAG) stack that works identically against PostgreSQL (`pgvector`) and SQLite (`sqlite-vec`). Every stage — from raw Markdown ingestion to hybrid retrieval and adaptive deduplication — is exported as a standalone building block so you can plug it into `createAgent()` via `search_db`, `list_documents`, and `get_document` or call it directly inside your own AI pipelines.
 
 ## RAG data flow
 
@@ -64,7 +64,7 @@ If your database already contains embeddings and you change `embeddingConfig.dim
 
 ## Connect RAG to an agent
 
-Enable the built-in `search_db` and `get_document` tools on any `createAgent()` instance so the model can search ingested documents and read complete files by `documentId`:
+Enable the built-in `search_db`, `list_documents`, and `get_document` tools on any `createAgent()` instance so the model can search ingested documents, browse a user's stored files, and read complete files by `documentId`:
 
 ```ts [src/rag-agent.ts]
 import { createAgent, searchDb } from "@riavzon/ai";
@@ -72,7 +72,7 @@ import { createAgent, searchDb } from "@riavzon/ai";
 export const docsAgent = await createAgent({
   model: { model: "gpt-4o-mini" },
   systemInstructions:
-    "Answer questions using search_db. Call get_document when you need full context.",
+    "Answer questions using search_db. Use list_documents to inspect available files, and call get_document when you need full context.",
   tools: {
     common: [
       // Scope vector search per user (omit override for a shared knowledge base)
@@ -81,13 +81,14 @@ export const docsAgent = await createAgent({
         cache: { ttl: 3600, scoped: true },
         make: (ctx) => searchDb(ctx.userId),
       },
+      "list_documents",
       "get_document",
     ],
   },
 });
 ```
 
-`get_document` automatically scopes reads to `ctx.userId`. Override `search_db` with `make: (ctx) => searchDb(ctx.userId)` and `cache: { ttl: 3600, scoped: true }` whenever you want strict per-user tenant isolation.
+Both `list_documents` and `get_document` automatically scope reads to `ctx.userId`. Override `search_db` with `make: (ctx) => searchDb(ctx.userId)` and `cache: { ttl: 3600, scoped: true }` whenever you want strict per-user tenant isolation.
 
 ## Explore the RAG modules
 

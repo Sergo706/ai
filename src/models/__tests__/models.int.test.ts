@@ -43,6 +43,7 @@ interface Models {
   saveConversationCompaction: typeof import("../saveConversationCompaction.js").saveConversationCompaction;
   fetchRelevantChunks: typeof import("../getRelevantChunks.js").fetchRelevantChunks;
   searchDbDocs: typeof import("../searchDbDocs.js").searchDbDocs;
+  listToolDocuments: typeof import("../toolContent.js").listToolDocuments;
   chatSemanticCache: typeof import("../chatSemanticCache.js");
 }
 
@@ -87,6 +88,7 @@ async function boot(): Promise<Harness> {
     ...(await import("../saveConversationCompaction.js")),
     ...(await import("../getRelevantChunks.js")),
     ...(await import("../searchDbDocs.js")),
+    ...(await import("../toolContent.js")),
     chatSemanticCache: await import("../chatSemanticCache.js"),
   };
   return {
@@ -519,6 +521,106 @@ describe("vector search on pgvector", () => {
     expect((results as { chunkText: string }[])[0].chunkText).toBe(
       "a searchable line",
     );
+  });
+
+  it("lists user-scoped documents on postgres with numeric counts, ISO createdAt, and bounded previews", async () => {
+    const { db, models } = harness;
+
+    const older = await db
+      .insertInto("documents")
+      .values({
+        title: "Older Spec",
+        raw_content: "First   paragraph\nwith\twhitespace.",
+        content_hash: "hash-pg-list-1",
+        user_id: "u-1",
+        created_at: new Date("2025-01-01T10:00:00.000Z").toISOString(),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+
+    const newer = await db
+      .insertInto("documents")
+      .values({
+        title: "Newer Spec",
+        raw_content: "A".repeat(300),
+        content_hash: "hash-pg-list-2",
+        user_id: "u-1",
+        created_at: new Date("2025-02-01T10:00:00.000Z").toISOString(),
+      })
+      .returning("id")
+      .executeTakeFirstOrThrow();
+
+    await db
+      .insertInto("documents")
+      .values({
+        title: "Other Tenant Doc",
+        raw_content: "secret",
+        content_hash: "hash-pg-list-3",
+        user_id: "u-2",
+      })
+      .execute();
+
+    await db
+      .insertInto("document_chunks")
+      .values([
+        {
+          document_id: newer.id,
+          chunk_index: 0,
+          chunk_text: "chunk 0",
+          embedding: null,
+        },
+        {
+          document_id: newer.id,
+          chunk_index: 1,
+          chunk_text: "chunk 1",
+          embedding: null,
+        },
+      ])
+      .execute();
+
+    const page1 = await models.listToolDocuments(
+      "u-1",
+      { limit: 1, offset: 0 },
+      { previewChars: 20 },
+    );
+
+    expect(page1).toStrictEqual({
+      documents: [
+        {
+          id: newer.id,
+          title: "Newer Spec",
+          createdAt: "2025-02-01T10:00:00.000Z",
+          chunkCount: 2,
+          preview: `${"A".repeat(20)}...`,
+        },
+      ],
+      total: 2,
+      limit: 1,
+      offset: 0,
+      hasMore: true,
+    });
+
+    const page2 = await models.listToolDocuments(
+      "u-1",
+      { limit: 1, offset: 1 },
+      { previewChars: 40 },
+    );
+
+    expect(page2).toStrictEqual({
+      documents: [
+        {
+          id: older.id,
+          title: "Older Spec",
+          createdAt: "2025-01-01T10:00:00.000Z",
+          chunkCount: 0,
+          preview: "First paragraph with whitespace.",
+        },
+      ],
+      total: 2,
+      limit: 1,
+      offset: 1,
+      hasMore: false,
+    });
   });
 });
 

@@ -27,7 +27,7 @@ description: Build AI agents, custom and MCP tools, hybrid RAG pipelines, and SS
 | Built-in `create_styled_spreadsheet` / XLSX & CSV readers                                                                  | `exceljs`                      |
 | Built-in `pdf_creator` / `createPdf()`                                                                                     | `pdf-lib`, `@pdf-lib/fontkit`  |
 | Built-in `extractor` / `extractWithSummarize()` / `extractManyWithSummarize()` / `summarizeWithLlm()` / `withLlmSummary()` | `@steipete/summarize-core`     |
-| Built-in `get_current_datetime` / `search_db` / `get_document`                                                             | Core + DB peer only            |
+| Built-in `get_current_datetime` / `search_db` / `list_documents` / `get_document`                                          | Core + DB peer only            |
 | MCP client (`tools.mcp` / `createMcpToolset()`)                                                                            | `@modelcontextprotocol/client` |
 | Exact tokenizer chunking (`PreTrainedTokenizer`)                                                                           | `@huggingface/transformers`    |
 
@@ -152,11 +152,11 @@ Always pair streams with `setSseHeaders()` (`text/event-stream`, `no-cache`, `X-
 - **File attachments (`input.files`) are text-only:** Binary files (images, audio, video, `.docx`, raw binaries) are rejected by `parseFiles()`. Supported PDF/CSV/XLSX/`text/*` files are extracted as plain text/Markdown and prepended directly into the `{ role: "user" }` content as `[USER UPLOADED FILES FOR CONTEXT]\n--- START FILE: <name> ---\n...\n--- END FILE ---\n\n[USER MESSAGE]\n<message>` (never sent as multimodal/image parts).
 - **MCP binary returns are omitted:** `createMcpToolset()` / `tools.mcp` extracts only `text`, text `resource.text`, `resource_link`, and `structuredContent`. Binary `image`, `audio`, and `resource.blob` blocks are skipped silently and never provided to the model.
 - **Hidden prompt injections to know when debugging:** `createAgent()` appends `Information about the user:` lines to `systemInstructions` when `input.user` is set; compaction sends an internal summarizer prompt and injects a second `{ role: "system", content: "[System Note: Earlier conversation summary: ...]" }` message; `executeToolLoop()` appends a trailing synthesis `{ role: "system" }` message only when tool budgets exhaust or no tools run; `limitTool()` returns `TOOL_LIMIT_REACHED` telling the model not to call the tool again; `llmSchemaParser()` appends a correction `{ role: "user" }` message on validation retries.
-- **Tenant scoping in RAG:** Pass `userId` into chat inputs, tool contexts, and retrieval helpers (`searchDbDocs`, `fetchRelevantChunks`, `readToolDocument`) so vector searches and document reads stay scoped to one owner.
+- **Tenant scoping in RAG:** Pass `userId` into chat inputs, tool contexts, and retrieval helpers (`searchDbDocs`, `fetchRelevantChunks`, `listToolDocuments`, `readToolDocument`) so vector searches and document listings/reads stay scoped to one owner.
 
 ## Deep References (Load On Demand)
 
-- **[Tools, Built-ins, Caching & MCP](references/tools-and-mcp.md)** — All 8 built-in tools, `ToolSpec` factories, `ToolStreamPolicy`, `withToolCache`, `toolError()`, `limitTool`/`trackTool`, `createMcpToolset`, and standalone `executeToolLoop`.
-- **[RAG, Ingestion & Storage](references/rag-and-storage.md)** — Chunking, `prepareScrape`, embeddings, `saveUploadedScrappedFile`, `fetchRelevantChunks`, `filterAdaptiveChunks`, `readToolDocument`, file helpers, and Kysely models.
+- **[Tools, Built-ins, Caching & MCP](references/tools-and-mcp.md)** — All 9 built-in tools, `ToolSpec` factories, `ToolStreamPolicy`, `withToolCache`, `toolError()`, `limitTool`/`trackTool`, `createMcpToolset`, and standalone `executeToolLoop`.
+- **[RAG, Ingestion & Storage](references/rag-and-storage.md)** — Chunking, `prepareScrape`, embeddings, `saveUploadedScrappedFile`, `fetchRelevantChunks`, `filterAdaptiveChunks`, `listToolDocuments`, `readToolDocument`, file helpers, and Kysely models.
 - **[Streaming, HTTP Adapters & Tracing](references/streaming-and-http.md)** — Web Standard & Node.js HTTP SSE servers, typed frontend SSE consumer, `SseEvent` frames, `TraceCollector`, `TraceExtension`, and `createRequestAbort`.
 - For multi-stage `AgenticWorkflowLoop` and the durable `Run System` (leases, checkpoints, crash recovery, cross-replica SSE reattachment), load the companion **`riavzon-ai-workflows-and-runs`** skill.

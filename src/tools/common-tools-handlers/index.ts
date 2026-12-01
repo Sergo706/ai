@@ -4,6 +4,7 @@ export { currenciesConvertor } from "./currencyConverter";
 export { extractor } from "./extractor/extractor";
 export { getCurrentDatetime, validTimezone } from "./getCurrentDatetime";
 export { getDocument, type GetDocumentOptions } from "./getDocument";
+export { listDocuments, type ListDocumentsOptions } from "./listDocuments";
 export { pdfCreator } from "./pdfCreator";
 export { searchDb } from "./searchDb";
 export {
@@ -19,6 +20,7 @@ export {
 export {
   currencyParams,
   documentParams,
+  listDocumentsParams,
   pdfCreatorParams,
   spreadsheetCreatorParams,
 } from "./schemas";

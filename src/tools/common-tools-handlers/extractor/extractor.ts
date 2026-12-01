@@ -6,6 +6,7 @@ import {
 import { readExtractorCache, writeExtractorCache } from "./extractorCache";
 import { sanitizeExtractedMarkdown } from "./sanitizeExtractedMarkdown";
 import { toolError } from "../../execution";
+import { RequestAbortedError, throwIfAborted } from "../../execution/errors";
 import { ToolHandler } from "../../../types/ToolExecutionTypes";
 import { chunkByTokens } from "../../../utils/chunkTextByTokens";
 import { getConfiguration } from "../../../config/config";
@@ -26,12 +27,15 @@ export function extractor(
 ): ToolHandler {
   const log = getConfiguration().logger;
 
-  return async (args) => {
+  return async (args, context) => {
     log.debug({ args }, "agent ran tool extractor");
     const parse = extractorParams.safeParse(args);
     if (!parse.success) {
       return toolError("VALIDATION_ERROR", JSON.stringify(parse.error.issues));
     }
+
+    const signal = context.signal;
+    throwIfAborted(signal);
 
     try {
       const urls = parse.data.urls.map((u) => u.trim());
@@ -43,6 +47,7 @@ export function extractor(
         urls,
         prefix,
       );
+      throwIfAborted(signal);
 
       if (urlsToCrawl.length === 0) {
         log.debug({ urls }, "Extractor 100% Redis cache HIT");
@@ -54,7 +59,8 @@ export function extractor(
         "Extractor dispatching crawl",
       );
       const crawlStartedAt = Date.now();
-      const res = await crawlPages(urlsToCrawl, log);
+      const res = await crawlPages(urlsToCrawl, log, signal);
+      throwIfAborted(signal);
       log.debug(
         {
           crawled: urlsToCrawl.length,
@@ -111,6 +117,7 @@ export function extractor(
         cacheWrites.push(itemPayload);
       }
 
+      throwIfAborted(signal);
       await writeExtractorCache(
         cacheWrites,
         prefix,
@@ -127,6 +134,8 @@ export function extractor(
         ),
       };
     } catch (err) {
+      if (err instanceof RequestAbortedError) throw err;
+      throwIfAborted(signal);
       log.error({ err }, "Unable to extract page content.");
       return toolError("EXTRACTION_FAILED", "Unable to extract page content.");
     }

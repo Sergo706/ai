@@ -25,7 +25,7 @@ title: Built-in Tools
 to: /tools/built-in-tools
 ---
 
-Eight ready-to-use tools covering math, currency conversion, current time, RAG search, document paging, web extraction, PDFs, and styled spreadsheets.
+Nine ready-to-use tools covering math, currency conversion, current time, RAG search, document listing and paging, web extraction, PDFs, and styled spreadsheets.
 :::
 
 :::card

@@ -1,4 +1,5 @@
 import type { Logger } from "../../../../config/configSchema";
+import { throwIfAborted } from "../../../execution/errors";
 import { extractManyWithSummarize } from "./summarize/extractManyWithSummarize";
 import { NotExtractableError } from "./summarize/summarizeErrors";
 import type { SummarizeExtraction } from "./summarize/types";
@@ -39,10 +40,15 @@ function toCrawledPage(extraction: SummarizeExtraction): CrawledPage {
 export async function crawlPages(
   urls: readonly string[],
   log: Logger,
+  signal?: AbortSignal,
 ): Promise<CrawledPage[]> {
+  throwIfAborted(signal);
   if (urls.length === 0) return [];
 
-  const outcomes = await extractManyWithSummarize([...urls]);
+  const outcomes = await extractManyWithSummarize(
+    [...urls],
+    signal ? { signal } : {},
+  );
 
   const pages = outcomes.map((outcome): CrawledPage => {
     if (outcome.ok) return toCrawledPage(outcome.value);

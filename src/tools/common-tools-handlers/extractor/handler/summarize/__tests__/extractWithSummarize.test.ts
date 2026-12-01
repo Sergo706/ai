@@ -29,6 +29,7 @@ vi.mock("@steipete/summarize-core/content", async (importOriginal) => {
 import { extractManyWithSummarize } from "../extractManyWithSummarize.js";
 import { extractWithSummarize } from "../extractWithSummarize.js";
 import { resetSummarizeClient } from "../client.js";
+import { RequestAbortedError } from "../../../../../execution/errors.js";
 import {
   ContentTooShortError,
   ExtractionDeadlineError,
@@ -610,5 +611,276 @@ describe("extractWithSummarize — direct media and non-HTML text routing", () =
     }
 
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("extractWithSummarize — cancellation (AbortSignal)", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("rejects immediately with RequestAbortedError when signal is pre-aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      extractWithSummarize("https://example.com/article", {
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(h.fetchLinkContent).not.toHaveBeenCalled();
+  });
+
+  it("does not leak signal into fetchLinkContent options", async () => {
+    const controller = new AbortController();
+    h.fetchLinkContent.mockResolvedValue(extracted());
+
+    await extractWithSummarize("https://example.com/article", {
+      signal: controller.signal,
+    });
+
+    const callOpts = h.fetchLinkContent.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect(callOpts).not.toHaveProperty("signal");
+  });
+
+  it("rejects immediately with RequestAbortedError when signal aborts mid-flight", async () => {
+    const controller = new AbortController();
+    let rejectLate: (reason: Error) => void = () => undefined;
+    h.fetchLinkContent.mockImplementation(() => {
+      queueMicrotask(() => {
+        controller.abort();
+      });
+      return new Promise((_resolve, reject) => {
+        rejectLate = reject;
+      });
+    });
+
+    await expect(
+      extractWithSummarize("https://example.com/slow", {
+        signal: controller.signal,
+        deadlineMs: 30_000,
+      }),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+
+    // Late rejection from the abandoned fetch must not surface as unhandled.
+    rejectLate(new Error("late failure"));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+  it("rethrows RequestAbortedError from extractManyWithSummarize instead of returning per-URL failures", async () => {
+    const controller = new AbortController();
+    h.fetchLinkContent.mockImplementation(async (url: string) => {
+      if (url === "https://example.com/b") {
+        controller.abort();
+      }
+      return await new Promise(() => undefined);
+    });
+
+    await expect(
+      extractManyWithSummarize(
+        ["https://example.com/a", "https://example.com/b"],
+        { signal: controller.signal, deadlineMs: 30_000 },
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+  });
+
+  it("rejects extractManyWithSummarize immediately when signal is pre-aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      extractManyWithSummarize(["https://example.com/a"], {
+        signal: controller.signal,
+      }),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(h.fetchLinkContent).not.toHaveBeenCalled();
+  });
+});
+
+describe("extractWithSummarize — embedded <track> hijack protection", () => {
+  it("re-extracts and prefers the HTML article when an embedded audio <track> hijacks an article page", async () => {
+    const lyrics = "Hail to the Chief we have chosen for the nation! ".repeat(
+      4,
+    );
+    const article =
+      "The president of the United States is the head of state and head of government of the United States. ".repeat(
+        6,
+      );
+
+    h.fetchLinkContent
+      .mockResolvedValueOnce(
+        extracted({
+          url: "https://en.wikipedia.org/wiki/President_of_the_United_States",
+          title: "President of the United States",
+          content: `Transcript:\n${lyrics}`,
+          transcriptTimedText: null,
+          transcriptSource: "embedded",
+          transcriptWordCount: 36,
+          transcriptMetadata: {
+            provider: "embedded",
+            trackUrl: "https://en.wikipedia.org/w/timedtext/hail.vtt",
+          },
+          diagnostics: {
+            strategy: "html",
+            embeddedVideo: { used: false },
+          } as unknown as ExtractedLinkContent["diagnostics"],
+        }),
+      )
+      .mockResolvedValueOnce(
+        extracted({
+          url: "https://en.wikipedia.org/wiki/President_of_the_United_States",
+          title: "President of the United States",
+          content: article,
+          transcriptTimedText: null,
+          transcriptSource: null,
+          diagnostics: {
+            strategy: "html",
+          } as unknown as ExtractedLinkContent["diagnostics"],
+        }),
+      );
+
+    const result = await extractWithSummarize(
+      "https://en.wikipedia.org/wiki/President_of_the_United_States",
+    );
+
+    expect(h.fetchLinkContent).toHaveBeenCalledTimes(2);
+    expect(result.fromTranscript).toBe(false);
+    expect(result.transcriptSource).toBeNull();
+    expect(result.content).toBe(article.trim());
+  });
+
+  it("preserves embedded captions on video-only pages with minimal HTML chrome", async () => {
+    const captions =
+      "Welcome to this keynote demonstration covering distributed systems architecture and fault tolerance. ".repeat(
+        4,
+      );
+
+    h.fetchLinkContent
+      .mockResolvedValueOnce(
+        extracted({
+          url: "https://video.example.com/talk",
+          title: "Keynote Talk",
+          content: `Transcript:\n${captions}`,
+          transcriptTimedText: null,
+          transcriptSource: "embedded",
+          transcriptWordCount: 52,
+          transcriptMetadata: {
+            provider: "embedded",
+            trackUrl: "https://video.example.com/captions.vtt",
+          },
+          diagnostics: {
+            strategy: "html",
+            embeddedVideo: { used: false },
+          } as unknown as ExtractedLinkContent["diagnostics"],
+        }),
+      )
+      .mockResolvedValueOnce(
+        extracted({
+          url: "https://video.example.com/talk",
+          title: "Keynote Talk",
+          content: "Watch video player",
+          transcriptTimedText: null,
+          transcriptSource: null,
+          diagnostics: {
+            strategy: "html",
+          } as unknown as ExtractedLinkContent["diagnostics"],
+        }),
+      );
+
+    const result = await extractWithSummarize("https://video.example.com/talk");
+
+    expect(h.fetchLinkContent).toHaveBeenCalledTimes(2);
+    expect(result.fromTranscript).toBe(true);
+    expect(result.transcriptSource).toBe("embedded");
+    expect(result.content).toBe(`Transcript:\n${captions}`.trim());
+  });
+
+  it("skips re-extraction when mediaTranscript is explicitly set to prefer", async () => {
+    const lyrics = "Hail to the Chief we have chosen for the nation! ".repeat(
+      4,
+    );
+
+    h.fetchLinkContent.mockResolvedValueOnce(
+      extracted({
+        url: "https://example.com/anthem",
+        content: `Transcript:\n${lyrics}`,
+        transcriptTimedText: null,
+        transcriptSource: "embedded",
+        transcriptMetadata: {
+          trackUrl: "https://example.com/hail.vtt",
+        },
+        diagnostics: {
+          strategy: "html",
+          embeddedVideo: { used: false },
+        } as unknown as ExtractedLinkContent["diagnostics"],
+      }),
+    );
+
+    const result = await extractWithSummarize("https://example.com/anthem", {
+      mediaTranscript: "prefer",
+    });
+
+    expect(h.fetchLinkContent).toHaveBeenCalledTimes(1);
+    expect(result.fromTranscript).toBe(true);
+    expect(result.content).toBe(`Transcript:\n${lyrics}`.trim());
+  });
+
+  it("skips re-extraction when an embedded video platform handled the page", async () => {
+    const transcript = "Full embedded YouTube video transcript body. ".repeat(
+      5,
+    );
+
+    h.fetchLinkContent.mockResolvedValueOnce(
+      extracted({
+        url: "https://example.com/embedded-yt",
+        content: `Transcript:\n${transcript}`,
+        transcriptTimedText: null,
+        transcriptSource: "embedded",
+        transcriptMetadata: {
+          trackUrl: "https://example.com/sub.vtt",
+        },
+        diagnostics: {
+          strategy: "html",
+          embeddedVideo: { used: true },
+        } as unknown as ExtractedLinkContent["diagnostics"],
+      }),
+    );
+
+    const result = await extractWithSummarize(
+      "https://example.com/embedded-yt",
+    );
+
+    expect(h.fetchLinkContent).toHaveBeenCalledTimes(1);
+    expect(result.fromTranscript).toBe(true);
+  });
+
+  it("falls back to the embedded transcript if the article re-extraction fails", async () => {
+    const captions = "Embedded captions text that clears the floor. ".repeat(4);
+
+    h.fetchLinkContent
+      .mockResolvedValueOnce(
+        extracted({
+          url: "https://example.com/flaky",
+          content: `Transcript:\n${captions}`,
+          transcriptTimedText: null,
+          transcriptSource: "embedded",
+          transcriptMetadata: {
+            trackUrl: "https://example.com/flaky.vtt",
+          },
+          diagnostics: {
+            strategy: "html",
+          } as unknown as ExtractedLinkContent["diagnostics"],
+        }),
+      )
+      .mockRejectedValueOnce(new Error("transient network error"));
+
+    const result = await extractWithSummarize("https://example.com/flaky");
+
+    expect(h.fetchLinkContent).toHaveBeenCalledTimes(2);
+    expect(result.fromTranscript).toBe(true);
+    expect(result.content).toBe(`Transcript:\n${captions}`.trim());
   });
 });

@@ -2,6 +2,7 @@ import type { ChatCompletionTool } from "openai/resources";
 import z from "zod";
 import {
   documentParams,
+  listDocumentsParams,
   pdfCreatorParams,
   spreadsheetCreatorParams,
   currencyParams,
@@ -20,6 +21,7 @@ import { searchParams } from "../../models/searchDbDocs";
 /** Every built-in tool this module can build a definition for. */
 export type CommonToolName =
   | "get_document"
+  | "list_documents"
   | "extractor"
   | "search_db"
   | "get_current_datetime"
@@ -52,6 +54,17 @@ const COMMON_TOOLS: readonly ChatCompletionTool[] = [
         "- To read further, send BOTH chunkStart and chunkEnd, zero-based and INCLUSIVE, spanning at most 10 chunks (chunkEnd - chunkStart <= 9). Advance with the nextChunkStart of the previous response, which is null once the document is exhausted. Each chunk is at most ~1000 tokens.\n" +
         "Costs one cached read per window, so walk a long document in chunks instead of assuming one call returns all of it.",
       parameters: z.toJSONSchema(documentParams, { io: "input" }),
+    },
+  },
+  {
+    type: "function",
+    function: {
+      name: "list_documents",
+      description:
+        "List stored documents for the current user (newest first) with id, title, createdAt, chunkCount, and a short text preview.\n" +
+        "Use this when the user asks what documents or files exist, or to discover a documentId before calling get_document.\n" +
+        "Supports optional limit (1–100, default 20) and offset (default 0) pagination; check hasMore and total to walk additional pages.",
+      parameters: z.toJSONSchema(listDocumentsParams, { io: "input" }),
     },
   },
   {

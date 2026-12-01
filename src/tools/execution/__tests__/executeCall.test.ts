@@ -3,6 +3,7 @@ import type {
   ToolCall,
   ToolExecutionContext,
 } from "~~/src/types/ToolExecutionTypes.js";
+import { RequestAbortedError } from "../errors.js";
 import { executeToolCall } from "../executeCall.js";
 
 const context: ToolExecutionContext = {
@@ -285,5 +286,92 @@ describe("executeToolCall — serializeForModel", () => {
       context,
     );
     expect(out).toBe('{"hits":3}');
+  });
+});
+
+describe("executeToolCall — cancellation", () => {
+  it("rethrows RequestAbortedError before invoking the handler when pre-aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const handler = vi.fn(() => ({ hits: 1 }));
+
+    await expect(
+      executeToolCall(
+        call("search", "{}"),
+        allowed,
+        undefined,
+        { search: handler },
+        { ...context, signal: controller.signal },
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("propagates RequestAbortedError thrown by a handler instead of wrapping it", async () => {
+    await expect(
+      executeToolCall(
+        call("search", "{}"),
+        allowed,
+        undefined,
+        {
+          search: () => {
+            throw new RequestAbortedError();
+          },
+        },
+        context,
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+  });
+
+  it("rethrows RequestAbortedError when a handler fails while context.signal is aborted", async () => {
+    const controller = new AbortController();
+    await expect(
+      executeToolCall(
+        call("search", "{}"),
+        allowed,
+        undefined,
+        {
+          search: () => {
+            controller.abort();
+            throw new DOMException("The operation was aborted", "AbortError");
+          },
+        },
+        { ...context, signal: controller.signal },
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+  });
+
+  it("rethrows RequestAbortedError if context.signal aborts before the handler resolves", async () => {
+    const controller = new AbortController();
+    await expect(
+      executeToolCall(
+        call("search", "{}"),
+        allowed,
+        undefined,
+        {
+          search: async () => {
+            controller.abort();
+            return { hits: 1 };
+          },
+        },
+        { ...context, signal: controller.signal },
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+  });
+
+  it("propagates RequestAbortedError from a custom executor", async () => {
+    const controller = new AbortController();
+    await expect(
+      executeToolCall(
+        call("search", "{}"),
+        allowed,
+        async () => {
+          controller.abort();
+          throw new Error("socket closed");
+        },
+        undefined,
+        { ...context, signal: controller.signal },
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
   });
 });

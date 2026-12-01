@@ -1,3 +1,4 @@
+import { RequestAbortedError, throwIfAborted } from "./errors";
 import { parseToolArguments, serializeToolResult, toolError } from "./protocol";
 import type {
   ToolCall,
@@ -47,6 +48,8 @@ export async function executeToolCall(
     );
   }
 
+  throwIfAborted(context.signal);
+
   try {
     let result: unknown;
     if (executor) {
@@ -58,8 +61,11 @@ export async function executeToolCall(
     } else if (handler) {
       result = await handler(args as Record<string, unknown>, context);
     }
+    throwIfAborted(context.signal);
     return serializeToolResult(result, serializeForModel);
-  } catch {
+  } catch (err: unknown) {
+    if (err instanceof RequestAbortedError) throw err;
+    throwIfAborted(context.signal);
     return toolError(
       "TOOL_EXECUTION_FAILED",
       "Tool execution or result serialization failed.",

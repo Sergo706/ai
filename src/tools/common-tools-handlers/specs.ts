@@ -9,6 +9,7 @@ import { currenciesConvertor } from "./currencyConverter";
 import { extractor } from "./extractor/extractor";
 import { getCurrentDatetime } from "./getCurrentDatetime";
 import { getDocument } from "./getDocument";
+import { listDocuments } from "./listDocuments";
 import { pdfCreator } from "./pdfCreator";
 import { searchDb } from "./searchDb";
 
@@ -45,6 +46,10 @@ const DEFAULT_SPECS: Record<CommonToolName, Defaults> = {
   get_document: {
     make: (ctx) => getDocument(ctx.userId),
     cache: { ttl: 3600, scoped: true },
+    stream: { emitResult: "none" },
+  },
+  list_documents: {
+    make: (ctx) => listDocuments(ctx.userId),
     stream: { emitResult: "none" },
   },
   extractor: {

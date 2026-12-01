@@ -1,5 +1,4 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
 import { loadConfig } from "~~/test/test-utils/config";
 
 /**
@@ -237,8 +236,17 @@ describe("summarizeClient", () => {
     const env = await bootClient({ transcription: {} });
     try {
       await env.client.summarizeClient();
-
       expect(optionsOf()).not.toHaveProperty("transcription");
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("installs the context-aware fetch wrapper on createLinkPreviewClient", async () => {
+    const env = await bootClient();
+    try {
+      await env.client.summarizeClient();
+      expect(typeof optionsOf().fetch).toBe("function");
     } finally {
       await env.cleanup();
     }

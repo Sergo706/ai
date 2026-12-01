@@ -1,3 +1,7 @@
+import type {
+  ExtractedLinkContent,
+  FetchLinkContentOptions,
+} from "@steipete/summarize-core/content";
 import {
   ContentTooShortError,
   ExtractionDeadlineError,
@@ -10,11 +14,27 @@ import {
 } from "./textFallback";
 import type { ExtractOptions, SummarizeExtraction } from "./types";
 import { summarizeClient } from "./client";
-import { trimmedOr, trimmedOrNull, usableContent } from "./utils";
+import {
+  type CachedHtmlResponse,
+  runWithExtractionFetchContext,
+} from "./fetch";
+import {
+  embeddedTrackHijackUrl,
+  raceWithBudget,
+  trimmedOr,
+  trimmedOrNull,
+  usableContent,
+} from "./utils";
 import { getConfiguration } from "../../../../../config/config";
 import { loadPeer } from "../../../../../utils/loadPeerDepend";
+import {
+  RequestAbortedError,
+  throwIfAborted,
+} from "../../../../execution/errors";
 
 type ContentPeer = typeof import("@steipete/summarize-core/content");
+
+const ARTICLE_PREFERENCE_THRESHOLD = 200;
 
 /**
  * Extract one URL.
@@ -28,6 +48,12 @@ type ContentPeer = typeof import("@steipete/summarize-core/content");
  * (`.mp3`, `.mp4`, `.wav`, `.m3u8`, etc.) and Loom links automatically default
  * `mediaTranscript` to `"prefer"` unless overridden.
  *
+ * When an HTML article page embeds a decorative `<audio>` or `<video>` caption
+ * `<track>` and `mediaTranscript` is not `"prefer"`, the extractor verifies
+ * whether the page has a real article body so embedded captions do not replace
+ * the article.
+ *
+ * @throws {RequestAbortedError} when `options.signal` is aborted.
  * @throws {NotExtractableError} when the payload is binary or otherwise not
  * extractable — a PDF, image, archive, attachment download, or unsupported
  * media stream. The caller should route the URL to a layer that can parse it.
@@ -49,13 +75,17 @@ export async function extractWithSummarize(
     minCharacters = extractor?.minContentCharacters ?? 80,
     deadlineMs = extractor?.deadlineMs ?? 0,
     maxTextBytes = extractor?.maxTextBytes ?? 10 * 1024 * 1024,
+    signal,
     ...fetchOptions
   } = options;
+
+  throwIfAborted(signal);
 
   const contentPeer = await loadPeer<ContentPeer>(
     "@steipete/summarize-core/content",
     "the extractor tool",
   );
+  throwIfAborted(signal);
 
   const timeoutMs = fetchOptions.timeoutMs ?? extractor?.timeoutMs ?? 120_000;
   const maxCharacters =
@@ -83,8 +113,9 @@ export async function extractWithSummarize(
 
   const started = Date.now();
   const client = await summarizeClient();
+  throwIfAborted(signal);
 
-  const pending = client.fetchLinkContent(url, {
+  const linkOptions: FetchLinkContentOptions = {
     markdownMode: "readability",
     throwOnAssetLikeHtmlError: true,
     ...fetchOptions,
@@ -94,30 +125,21 @@ export async function extractWithSummarize(
     youtubeTranscript,
     mediaTranscript,
     transcriptTimestamps,
-  });
-  void pending.catch(() => undefined);
+  };
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
+  const htmlCache = new Map<string, CachedHtmlResponse>();
 
-  const deadline =
-    deadlineMs > 0
-      ? new Promise<never>((_, reject) => {
-          timer = setTimeout(() => {
-            reject(new ExtractionDeadlineError(url, deadlineMs));
-          }, deadlineMs);
-        })
-      : null;
-
-  let extracted;
+  let extracted: ExtractedLinkContent;
   try {
-    try {
-      extracted = await (deadline === null
-        ? pending
-        : Promise.race([pending, deadline]));
-    } finally {
-      clearTimeout(timer);
-    }
+    const pending = runWithExtractionFetchContext({ signal, htmlCache }, () =>
+      client.fetchLinkContent(url, linkOptions),
+    );
+    extracted = await raceWithBudget(pending, url, deadlineMs, started, signal);
   } catch (error: unknown) {
+    if (error instanceof RequestAbortedError) {
+      throw error;
+    }
+    throwIfAborted(signal);
     if (error instanceof ExtractionDeadlineError) {
       log.warn(
         { url, deadlineMs },
@@ -145,6 +167,7 @@ export async function extractWithSummarize(
           maxCharacters,
           cacheMode,
           format,
+          signal,
         });
       } else {
         log.debug(
@@ -157,6 +180,58 @@ export async function extractWithSummarize(
       throw error;
     }
   }
+
+  throwIfAborted(signal);
+
+  const hijackTrackUrl = embeddedTrackHijackUrl(extracted, mediaTranscript);
+  const hasRemainingBudget =
+    deadlineMs <= 0 || deadlineMs - (Date.now() - started) > 0;
+
+  if (hijackTrackUrl !== null && hasRemainingBudget) {
+    try {
+      const articlePending = runWithExtractionFetchContext(
+        { signal, htmlCache, blockedTrackUrl: hijackTrackUrl },
+        () => client.fetchLinkContent(url, linkOptions),
+      );
+      const articleExtracted = await raceWithBudget(
+        articlePending,
+        url,
+        deadlineMs,
+        started,
+        signal,
+      );
+      const articleText = usableContent(articleExtracted).text;
+      const transcriptText = usableContent(extracted).text;
+      const preferArticle =
+        articleText.length >= minCharacters &&
+        (articleText.length >= ARTICLE_PREFERENCE_THRESHOLD ||
+          articleText.length >= transcriptText.length);
+
+      if (preferArticle) {
+        log.debug(
+          {
+            url,
+            trackUrl: hijackTrackUrl,
+            articleCharacters: articleText.length,
+            transcriptCharacters: transcriptText.length,
+          },
+          "[summarize] Replaced embedded caption track with HTML article content",
+        );
+        extracted = articleExtracted;
+      }
+    } catch (error: unknown) {
+      if (error instanceof RequestAbortedError) {
+        throw error;
+      }
+      throwIfAborted(signal);
+      log.debug(
+        { url, trackUrl: hijackTrackUrl, err: error },
+        "[summarize] Article re-extraction after embedded track failed, keeping transcript",
+      );
+    }
+  }
+
+  throwIfAborted(signal);
 
   const { text, fromTranscript } = usableContent(extracted);
   const characters = text.length;

@@ -47,4 +47,10 @@ export {
   searchParams,
   type SearchDbParams,
 } from "./searchDbDocs";
-export { readToolDocument } from "./toolContent";
+export {
+  listToolDocuments,
+  readToolDocument,
+  type ListedToolDocument,
+  type ListToolDocumentsOptions,
+  type ListToolDocumentsResult,
+} from "./toolContent";

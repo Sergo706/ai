@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
-
 import type { ExtractedLinkContent } from "@steipete/summarize-core/content";
+import { RequestAbortedError } from "../../../../../execution/errors.js";
+import { ExtractionDeadlineError } from "../summarizeErrors.js";
 import {
+  embeddedTrackHijackUrl,
+  raceWithBudget,
   resolveLength,
   trimmedOr,
   trimmedOrNull,
@@ -203,5 +206,142 @@ describe("resolveLength", () => {
   it("falls back to the default on a blank request", () => {
     // A caller passing "" means "unset", not "the empty length".
     expect(resolveLength("" as never)).toBe("medium");
+  });
+});
+
+describe("embeddedTrackHijackUrl", () => {
+  const hijackCandidate = () =>
+    extracted({
+      transcriptSource: "embedded",
+      transcriptMetadata: {
+        trackUrl: "https://example.com/captions.vtt",
+      },
+      diagnostics: {
+        strategy: "html",
+      } as ExtractedLinkContent["diagnostics"],
+    });
+
+  it("returns the track URL for an HTML page hijacked by an embedded track", () => {
+    expect(embeddedTrackHijackUrl(hijackCandidate(), "auto")).toBe(
+      "https://example.com/captions.vtt",
+    );
+  });
+
+  it("returns null when caller explicitly requested mediaTranscript='prefer'", () => {
+    expect(embeddedTrackHijackUrl(hijackCandidate(), "prefer")).toBeNull();
+  });
+
+  it("returns null when strategy is not html or transcriptSource is not embedded", () => {
+    expect(
+      embeddedTrackHijackUrl(
+        extracted({
+          ...hijackCandidate(),
+          diagnostics: {
+            strategy: "firecrawl",
+          } as ExtractedLinkContent["diagnostics"],
+        }),
+        "auto",
+      ),
+    ).toBeNull();
+
+    expect(
+      embeddedTrackHijackUrl(
+        extracted({
+          ...hijackCandidate(),
+          transcriptSource: "yt-dlp",
+        }),
+        "auto",
+      ),
+    ).toBeNull();
+  });
+
+  it("returns null when embeddedVideo was used or trackUrl is missing/empty", () => {
+    expect(
+      embeddedTrackHijackUrl(
+        extracted({
+          ...hijackCandidate(),
+          diagnostics: {
+            strategy: "html",
+            embeddedVideo: { used: true },
+          } as unknown as ExtractedLinkContent["diagnostics"],
+        }),
+        "auto",
+      ),
+    ).toBeNull();
+
+    expect(
+      embeddedTrackHijackUrl(
+        extracted({
+          ...hijackCandidate(),
+          transcriptMetadata: { trackUrl: "" },
+        }),
+        "auto",
+      ),
+    ).toBeNull();
+  });
+});
+
+describe("raceWithBudget", () => {
+  it("resolves when the promise finishes within budget", async () => {
+    const result = await raceWithBudget(
+      Promise.resolve("ok"),
+      "https://example.com",
+      5_000,
+      Date.now(),
+      undefined,
+    );
+    expect(result).toBe("ok");
+  });
+
+  it("rejects immediately with ExtractionDeadlineError when budget is already spent", async () => {
+    const pending = new Promise<string>(() => undefined);
+    await expect(
+      raceWithBudget(
+        pending,
+        "https://example.com/expired",
+        100,
+        Date.now() - 200,
+        undefined,
+      ),
+    ).rejects.toBeInstanceOf(ExtractionDeadlineError);
+  });
+
+  it("rejects with ExtractionDeadlineError when deadline elapses mid-flight", async () => {
+    const pending = new Promise<string>(() => undefined);
+    await expect(
+      raceWithBudget(
+        pending,
+        "https://example.com/slow",
+        25,
+        Date.now(),
+        undefined,
+      ),
+    ).rejects.toBeInstanceOf(ExtractionDeadlineError);
+  });
+
+  it("rejects with RequestAbortedError when signal is pre-aborted or aborts mid-flight", async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(
+      raceWithBudget(
+        Promise.resolve("ok"),
+        "https://example.com",
+        0,
+        Date.now(),
+        preAborted.signal,
+      ),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+
+    const midFlight = new AbortController();
+    const pending = new Promise<string>(() => undefined);
+    const raced = raceWithBudget(
+      pending,
+      "https://example.com",
+      0,
+      Date.now(),
+      midFlight.signal,
+    );
+    midFlight.abort();
+    await expect(raced).rejects.toBeInstanceOf(RequestAbortedError);
   });
 });

@@ -4,6 +4,10 @@ import type {
   FetchLinkContentOptions,
 } from "@steipete/summarize-core/content";
 import {
+  RequestAbortedError,
+  throwIfAborted,
+} from "../../../../../execution/errors";
+import {
   ExtractionDeadlineError,
   NotExtractableError,
 } from "../summarizeErrors";
@@ -39,6 +43,7 @@ export interface RawTextFetchOptions {
   maxCharacters: number;
   cacheMode: CacheMode;
   format: NonNullable<FetchLinkContentOptions["format"]>;
+  signal?: AbortSignal;
   fetchImpl?: typeof fetch;
 }
 
@@ -54,8 +59,11 @@ export async function fetchRawTextContent(
     maxCharacters,
     cacheMode,
     format,
+    signal,
     fetchImpl = globalThis.fetch,
   } = options;
+
+  throwIfAborted(signal);
 
   const remainingDeadlineMs =
     deadlineMs > 0 ? deadlineMs - (Date.now() - startedAtMs) : Infinity;
@@ -71,11 +79,17 @@ export async function fetchRawTextContent(
   );
 
   const controller = new AbortController();
-  const abortState: { reason: "deadline" | "timeout" | null } = {
+  const abortState: { reason: "aborted" | "deadline" | "timeout" | null } = {
     reason: null,
   };
+  const onCallerAbort = () => {
+    abortState.reason ??= "aborted";
+    controller.abort();
+  };
+  signal?.addEventListener("abort", onCallerAbort, { once: true });
+
   const timer = setTimeout(() => {
-    abortState.reason = deadlineTighter ? "deadline" : "timeout";
+    abortState.reason ??= deadlineTighter ? "deadline" : "timeout";
     controller.abort();
   }, effectiveTimeoutMs);
 
@@ -110,10 +124,19 @@ export async function fetchRawTextContent(
       throw new NotExtractableError(url, "content-type");
     }
 
-    const readResult = await readBoundedTextBytes(response, url, maxTextBytes);
+    const readResult = await readBoundedTextBytes(
+      response,
+      url,
+      maxTextBytes,
+      controller.signal,
+    );
     bytes = readResult.bytes;
     byteTruncated = readResult.truncated;
+    throwIfAborted(signal);
   } catch (error: unknown) {
+    if (abortState.reason === "aborted" || signal?.aborted) {
+      throw new RequestAbortedError();
+    }
     if (abortState.reason === "deadline") {
       throw new ExtractionDeadlineError(url, deadlineMs);
     }
@@ -125,6 +148,7 @@ export async function fetchRawTextContent(
     throw error;
   } finally {
     clearTimeout(timer);
+    signal?.removeEventListener("abort", onCallerAbort);
   }
 
   const decoded = createTextDecoder(parseCharset(responseContentType)).decode(

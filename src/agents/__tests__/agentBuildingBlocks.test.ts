@@ -701,6 +701,23 @@ describe("resolveCommonTools", () => {
     }
   });
 
+  it("resolves list_documents uncached by default with emitResult none", async () => {
+    const env = await boot();
+    try {
+      const [spec] = env.specs.resolveCommonTools(["list_documents"]);
+
+      expect(spec.name).toBe("list_documents");
+      expect(spec.cache).toBeUndefined();
+      expect(spec.stream).toEqual({ emitResult: "none" });
+      expect(spec.definitions).toMatchObject({
+        type: "function",
+        function: { name: "list_documents" },
+      });
+    } finally {
+      await env.cleanup();
+    }
+  });
+
   it("merges a partial cache override onto the defaults", async () => {
     const env = await boot();
     try {

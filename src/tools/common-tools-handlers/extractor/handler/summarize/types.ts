@@ -34,6 +34,8 @@ export interface ExtractOptions extends FetchLinkContentOptions {
   deadlineMs?: number;
   /** Overrides `config.extractor.maxTextBytes` for direct text/Markdown/JSON fetches. */
   maxTextBytes?: number;
+  /** Aborts the extraction early, rejecting with {@link RequestAbortedError}. */
+  signal?: AbortSignal;
 }
 
 export interface LlmSummary {

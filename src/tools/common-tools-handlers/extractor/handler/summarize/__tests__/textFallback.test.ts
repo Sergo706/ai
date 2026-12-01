@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { RequestAbortedError } from "../../../../../execution/errors.js";
 import {
   extractAssetErrorContentType,
   extractMarkdownTitle,
@@ -512,5 +513,82 @@ describe("fetchRawTextContent", () => {
         fetchImpl: neverFetch,
       }),
     ).rejects.toThrow("timed out after 15ms");
+  });
+
+  it("rejects immediately with RequestAbortedError when signal is pre-aborted", async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const fetchImpl = vi.fn<typeof fetch>();
+
+    await expect(
+      fetchRawTextContent("https://example.com/aborted.txt", {
+        ...baseOptions,
+        signal: controller.signal,
+        fetchImpl,
+      }),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it("cancels an in-flight fetch and rejects with RequestAbortedError when signal aborts", async () => {
+    const controller = new AbortController();
+    let seenSignal: AbortSignal | null | undefined;
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      seenSignal = init?.signal;
+      return await new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(new DOMException("aborted", "AbortError"));
+        });
+      });
+    });
+
+    const pending = fetchRawTextContent("https://example.com/inflight.txt", {
+      ...baseOptions,
+      timeoutMs: 10_000,
+      signal: controller.signal,
+      fetchImpl,
+    });
+    controller.abort();
+
+    await expect(pending).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(seenSignal?.aborted).toBe(true);
+  });
+
+  it("cancels a streaming body read and rejects with RequestAbortedError when signal aborts mid-stream", async () => {
+    const controller = new AbortController();
+    let cancelled = false;
+    let firstChunkSent = false;
+
+    const stream = new ReadableStream<Uint8Array>({
+      pull(streamController) {
+        if (!firstChunkSent) {
+          firstChunkSent = true;
+          streamController.enqueue(new TextEncoder().encode("first chunk\n"));
+          queueMicrotask(() => {
+            controller.abort();
+          });
+        }
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      new Response(stream, {
+        status: 200,
+        headers: { "content-type": "text/plain; charset=utf-8" },
+      }),
+    );
+
+    await expect(
+      fetchRawTextContent("https://example.com/streaming.txt", {
+        ...baseOptions,
+        timeoutMs: 10_000,
+        signal: controller.signal,
+        fetchImpl,
+      }),
+    ).rejects.toBeInstanceOf(RequestAbortedError);
+    expect(cancelled).toBe(true);
   });
 });

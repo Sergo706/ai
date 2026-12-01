@@ -60,13 +60,14 @@ const saved = await saveUploadedScrappedFile(
 );
 ```
 
-## Tenant-Scoped Vector Search & Full Document Reads
+## Tenant-Scoped Vector Search, Document Listing & Full Reads
 
 ```ts
 import {
   generateEmbedding,
   fetchRelevantChunks,
   searchDbDocs,
+  listToolDocuments,
   readToolDocument,
 } from "@riavzon/ai";
 
@@ -80,8 +81,11 @@ const results = await searchDbDocs(
   userId,
 );
 
-// 3. Budget-capped full document read (respects DOCUMENT_* env caps)
-const documentId = chunks[0]?.documentId;
+// 3. Paginated metadata listing used by built-in list_documents (newest first)
+const listed = await listToolDocuments(userId, { limit: 20, offset: 0 });
+
+// 4. Budget-capped full document read (respects DOCUMENT_* env caps)
+const documentId = chunks[0]?.documentId ?? listed.documents[0]?.id;
 if (documentId != null) {
   const doc = await readToolDocument(userId, { documentId });
 }

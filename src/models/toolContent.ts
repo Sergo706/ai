@@ -1,7 +1,10 @@
 import { sql } from "kysely";
 import type z from "zod";
 import { getDb } from "../config/config";
-import { documentParams } from "../tools/common-tools-handlers/schemas";
+import {
+  documentParams,
+  listDocumentsParams,
+} from "../tools/common-tools-handlers/schemas";
 import { envInt } from "@riavzon/utils/server";
 
 function truncateToTokens(
@@ -55,8 +58,6 @@ export async function readToolDocument(
           ),
     )
     .select(
-      // Typed as the union because the comparison is dialect-dependent: Postgres
-      // yields `true`/`false`, SQLite yields `1`/`0`.
       sql<
         boolean | number
       >`length(d.raw_content) > ${sql.lit(MAX_INLINE_CHARS)}`.as("isLargeFile"),
@@ -128,5 +129,155 @@ export async function readToolDocument(
       };
     }),
     nextChunkStart,
+  };
+}
+
+/** One document summary returned by {@link listToolDocuments}. */
+export interface ListedToolDocument {
+  id: number;
+  title: string;
+  createdAt: string;
+  chunkCount: number;
+  preview: string;
+}
+
+/** Paginated document listing returned by {@link listToolDocuments}. */
+export interface ListToolDocumentsResult {
+  documents: ListedToolDocument[];
+  total: number;
+  limit: number;
+  offset: number;
+  hasMore: boolean;
+}
+
+/** Tuning for {@link listToolDocuments}. */
+export interface ListToolDocumentsOptions {
+  /** Default page size when the caller omits `limit`. @default 20 */
+  defaultLimit?: number;
+  /** Maximum page size allowed per call. @default 100 */
+  maxLimit?: number;
+  /** Maximum characters included in each document's `preview`. @default 200 */
+  previewChars?: number;
+  /** Fallback characters-per-token estimate for title truncation. @default 4 */
+  charsPerToken?: number;
+}
+
+function formatPreview(
+  raw: string,
+  maxChars: number,
+  truncatedAtDb: boolean,
+): string {
+  if (maxChars <= 0) return "";
+
+  const normalized = raw.replace(/\s+/g, " ").trim();
+  if (normalized.length > maxChars) {
+    return `${normalized.slice(0, maxChars).trimEnd()}...`;
+  }
+
+  if (truncatedAtDb && normalized.length > 0) {
+    return `${normalized}...`;
+  }
+  return normalized;
+}
+
+/**
+ * List stored documents owned by `userId`, newest first, with lightweight
+ * metadata and a bounded text preview.
+ *
+ * @param userId - Owner whose documents are listed.
+ * @param args - Optional pagination (`limit` and `offset`).
+ * @param options - Page size and preview ceilings.
+ * @returns Paginated document metadata scoped strictly to `userId`.
+ */
+export async function listToolDocuments(
+  userId: string,
+  args: z.infer<typeof listDocumentsParams> = {},
+  options: ListToolDocumentsOptions = {},
+): Promise<ListToolDocumentsResult> {
+  const maxLimit = Math.max(1, options.maxLimit ?? 100);
+  const defaultLimit = Math.min(
+    maxLimit,
+    Math.max(1, options.defaultLimit ?? 20),
+  );
+
+  const limit = Math.min(maxLimit, Math.max(1, args.limit ?? defaultLimit));
+  const offset = Math.max(0, args.offset ?? 0);
+  const previewChars = Math.max(0, options.previewChars ?? 200);
+  const charsPerToken = options.charsPerToken ?? 4;
+
+  const countRow = await getDb()
+    .selectFrom("documents")
+    .select(sql<number | string>`count(*)`.as("total"))
+    .where("user_id", "=", userId)
+    .executeTakeFirst();
+
+  // Postgres returns bigint `count(*)` as a string, SQLite as a number.
+  const total = Number(countRow?.total ?? 0);
+  if (total === 0 || offset >= total) {
+    return {
+      documents: [],
+      total,
+      limit,
+      offset,
+      hasMore: false,
+    };
+  }
+
+  const previewFetchChars = previewChars > 0 ? previewChars * 2 : 0;
+
+  const rows = await getDb()
+    .selectFrom("documents as d")
+    .select(["d.id as id", "d.title as title", "d.created_at as createdAt"])
+    .select(
+      previewFetchChars > 0
+        ? sql<string>`substr(d.raw_content, 1, ${sql.lit(previewFetchChars)})`.as(
+            "previewRaw",
+          )
+        : sql<string>`''`.as("previewRaw"),
+    )
+    .select(
+      previewFetchChars > 0
+        ? sql<
+            boolean | number
+          >`length(d.raw_content) > ${sql.lit(previewFetchChars)}`.as(
+            "hasMoreContent",
+          )
+        : sql<boolean | number>`0`.as("hasMoreContent"),
+    )
+    .select(
+      sql<
+        number | string
+      >`(select count(*) from document_chunks c where c.document_id = d.id)`.as(
+        "chunkCount",
+      ),
+    )
+    .where("d.user_id", "=", userId)
+    .orderBy("d.created_at", "desc")
+    .orderBy("d.id", "desc")
+    .limit(limit)
+    .offset(offset)
+    .execute();
+
+  const documents: ListedToolDocument[] = rows.map((row) => ({
+    id: row.id,
+    title: truncateToTokens(row.title, 100, charsPerToken).text,
+    createdAt:
+      row.createdAt instanceof Date
+        ? row.createdAt.toISOString()
+        : row.createdAt,
+    chunkCount: Number(row.chunkCount),
+    preview: formatPreview(
+      row.previewRaw,
+      previewChars,
+      Boolean(row.hasMoreContent),
+    ),
+  }));
+
+  return {
+    documents,
+    total,
+    limit,
+    offset,
+    hasMore: offset + documents.length < total,
   };
 }

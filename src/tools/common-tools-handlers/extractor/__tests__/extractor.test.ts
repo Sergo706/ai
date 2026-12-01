@@ -1,6 +1,5 @@
 import { MiniCache } from "@riavzon/utils";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
 import { loadConfig } from "~~/test/test-utils/config";
 
 /**
@@ -29,10 +28,12 @@ vi.mock("@steipete/summarize-core/content", async (importOriginal) => {
 
 type ExtractorModule = typeof import("../extractor.js");
 type CacheModule = typeof import("../extractorCache.js");
+type ErrorsModule = typeof import("../../../execution/errors.js");
 
 interface Harness {
   extractor: ExtractorModule["extractor"];
   extractorCacheKey: CacheModule["extractorCacheKey"];
+  RequestAbortedError: ErrorsModule["RequestAbortedError"];
   store: MiniCache;
   cleanup: () => Promise<void>;
 }
@@ -46,6 +47,7 @@ async function boot(): Promise<Harness> {
   const env = await loadConfig();
   const mod = await import("../extractor.js");
   const cacheMod = await import("../extractorCache.js");
+  const { RequestAbortedError } = await import("../../../execution/errors.js");
   const store = env.mod.getStorage();
   if (!(store instanceof MiniCache)) {
     throw new Error("Expected the in-memory store for the units project");
@@ -55,6 +57,7 @@ async function boot(): Promise<Harness> {
   return {
     extractor: mod.extractor,
     extractorCacheKey: cacheMod.extractorCacheKey,
+    RequestAbortedError,
     store,
     cleanup: env.cleanup,
   };
@@ -583,6 +586,56 @@ describe("extractor tool — transcript pages", () => {
       expect(result.results[0]?.markdown).toBe(
         "a much longer transcript body than the page, transcribed from the video track by yt-dlp",
       );
+    } finally {
+      await env.cleanup();
+    }
+  });
+});
+
+describe("extractor tool — cancellation (AbortSignal)", () => {
+  it("throws RequestAbortedError immediately when context.signal is pre-aborted", async () => {
+    const env = await boot();
+    try {
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(
+        env.extractor(false)(
+          { urls: ["https://a.com"] },
+          { ...context, signal: controller.signal },
+        ),
+      ).rejects.toBeInstanceOf(env.RequestAbortedError);
+      expect(h.fetchLinkContent).not.toHaveBeenCalled();
+    } finally {
+      await env.cleanup();
+    }
+  });
+
+  it("propagates RequestAbortedError on mid-crawl abort and skips cache writes", async () => {
+    const env = await boot();
+    try {
+      const controller = new AbortController();
+      h.fetchLinkContent.mockImplementation(async (url: string) => {
+        if (url === "https://a.com") {
+          return linkContent(url);
+        }
+        controller.abort();
+        return await new Promise(() => undefined);
+      });
+
+      await expect(
+        env.extractor(false)(
+          { urls: ["https://a.com", "https://b.com"] },
+          { ...context, signal: controller.signal },
+        ),
+      ).rejects.toBeInstanceOf(env.RequestAbortedError);
+
+      expect(
+        env.store.get(env.extractorCacheKey("https://a.com", "ext:full:")),
+      ).toBeNull();
+      expect(
+        env.store.get(env.extractorCacheKey("https://b.com", "ext:full:")),
+      ).toBeNull();
     } finally {
       await env.cleanup();
     }
