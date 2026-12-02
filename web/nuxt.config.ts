@@ -4,7 +4,7 @@ export default defineNuxtConfig({
   extends: ["docus"],
   modules: ["nuxt-studio"],
   runtimeConfig: {
-    googleApiKey: ""
+    googleApiKey: "",
   },
   studio: {
     route: "/_studio",
@@ -298,8 +298,8 @@ export default defineNuxtConfig({
   docus: {
     assistant: {
       enabled: true,
-      apiPath: '/api/assistant'
-    }
+      apiPath: "/api/assistant",
+    },
   },
 
   typescript: {

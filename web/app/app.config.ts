@@ -2,18 +2,18 @@ export default defineAppConfig({
   docus: {
     colorMode: "dark",
     assistant: {
-      mcpServer: '/mcp'
-    }
+      mcpServer: "/mcp",
+    },
   },
   assistant: {
     floatingInput: true,
     explainWithAi: true,
     shortcuts: {
-      focusInput: 'meta_i'
+      focusInput: "meta_i",
     },
     icons: {
-      trigger: 'i-lucide-sparkles',
-      explain: 'i-lucide-brain'
+      trigger: "i-lucide-sparkles",
+      explain: "i-lucide-brain",
     },
     faqQuestions: [
       {

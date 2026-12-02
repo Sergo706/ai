@@ -50,7 +50,9 @@ export default defineEventHandler(async (event) => {
   const key = (config.googleApiKey as string | undefined)?.trim();
 
   if (!key) {
-    console.error("[Assistant] Missing NUXT_GOOGLE_API_KEY / runtimeConfig.googleApiKey")
+    console.error(
+      "[Assistant] Missing NUXT_GOOGLE_API_KEY / runtimeConfig.googleApiKey",
+    );
     throw createError({
       statusCode: 500,
       statusMessage: "Server Error. Try again later",
@@ -68,7 +70,7 @@ export default defineEventHandler(async (event) => {
       ...defaults,
       model,
       messages: await convertToModelMessages(body.messages),
-      maxRetries: 3, 
+      maxRetries: 3,
     }),
   );
 });
