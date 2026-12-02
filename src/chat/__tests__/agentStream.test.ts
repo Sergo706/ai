@@ -9,7 +9,8 @@ vi.mock("../traceCollector.ts", () => ({
 }));
 
 import { RequestAbortedError } from "../../tools/execution/index.js";
-import { libLog } from "~~/test/test-utils/logger";
+import { libLog, makeSpyLogger } from "~~/test/test-utils/logger";
+import { drainStream as drain } from "~~/test/test-utils/stream";
 
 import { runAgentStream } from "../agentStream.js";
 import { createEventSink } from "../eventSink.js";
@@ -23,7 +24,7 @@ import { TraceCollector } from "../traceCollector.js";
  */
 
 function logger() {
-  return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+  return makeSpyLogger().spies;
 }
 
 function abortStub(aborted = false) {
@@ -37,19 +38,6 @@ function abortStub(aborted = false) {
     markFinished: vi.fn(),
     _controller: controller,
   };
-}
-
-/** Drain a stream into the raw SSE text. */
-async function drain(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    text += decoder.decode(value, { stream: true });
-  }
-  return text;
 }
 
 /** The `data:` payloads in arrival order. */

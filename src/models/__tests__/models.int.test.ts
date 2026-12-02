@@ -1,16 +1,18 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import type OpenAI from "openai";
 import type { Kysely } from "kysely";
 
-import type { Database, RunStatus } from "~/db/schema.js";
-import { fromJson, timestamp, toJson } from "~/db/utils.js";
+import type { Database } from "~/db/schema.js";
+import { fromJson, timestamp } from "~/db/utils.js";
 import {
   INTEGRATION_PG_URL,
   INTEGRATION_REDIS_URL,
   integrationTargets,
 } from "~~/test/integration.setup";
 import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
+import { insertConversation, seedRun } from "~~/test/test-utils/dbFixtures";
+import { longAgo } from "~~/test/test-utils/runs";
 import { libLogger } from "~~/test/test-utils/logger";
 import {
   embeddingFake,
@@ -99,50 +101,8 @@ async function boot(): Promise<Harness> {
   };
 }
 
-async function seedConversation(
-  db: Kysely<Database>,
-  userId = "u-1",
-): Promise<number> {
-  const row = await db
-    .insertInto("conversations")
-    .values({ user_id: userId, title: "a conversation" })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  return row.id;
-}
-
-async function seedRun(
-  db: Kysely<Database>,
-  args: {
-    id: string;
-    status?: RunStatus;
-    owner?: string | null;
-    claimedAt?: string | null;
-    startedAt?: string;
-    finishedAt?: string | null;
-    checkpoint?: unknown;
-  } = { id: "run-1" },
-): Promise<void> {
-  await db
-    .insertInto("runs")
-    .values({
-      id: args.id,
-      kind: "workflow",
-      query: "q",
-      status: args.status ?? "running",
-      owner: args.owner ?? null,
-      claimed_at: args.claimedAt ?? null,
-      started_at: args.startedAt ?? new Date().toISOString(),
-      finished_at: args.finishedAt ?? null,
-      checkpoint: toJson(args.checkpoint ?? null),
-    })
-    .execute();
-}
-
-/** A timestamp far enough in the past to count as a dead lease. */
-function longAgo(ms = 60_000): string {
-  return new Date(Date.now() - ms).toISOString();
-}
+const seedConversation = (db: Kysely<Database>, userId = "u-1") =>
+  insertConversation(db, { userId, title: "a conversation" });
 
 let harness: Harness;
 
@@ -152,6 +112,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await harness.env.truncate();
+});
+
+afterAll(async () => {
+  await harness.env.cleanup();
 });
 
 describe("connection target", () => {

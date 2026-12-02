@@ -200,6 +200,7 @@ export async function runWorkflow<TData, TMeta = unknown>(
       error: err instanceof Error ? err.message : String(err),
       finished: true,
       owner: INSTANCE_ID,
+      onlyIfStatus: ["running"],
     }).catch(() => {
       // A failed bookkeeping write must not mask the original error.
     });

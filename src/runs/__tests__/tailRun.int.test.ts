@@ -1,8 +1,12 @@
 import { afterEach, describe, expect, it } from "vitest";
-
 import { INTEGRATION_REDIS_URL } from "~~/test/integration.setup.js";
+import { sleep } from "~~/test/test-utils/async";
 import { libLogger, resetLibLogger } from "~~/test/test-utils/logger.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config.js";
+import {
+  bootMemoryEventStore,
+  bootRedisEventStore,
+  type EventStoreHarness,
+} from "~~/test/test-utils/runs";
 import type { TailRunParams } from "~/runs/types.js";
 
 /**
@@ -13,56 +17,18 @@ import type { TailRunParams } from "~/runs/types.js";
  * asserted against the real backend rather than against the in-process arrays.
  */
 
-type EventStore = typeof import("~/runs/eventStore/index.js");
-type Shared = typeof import("~/runs/eventStore/shared.js");
-
 const RUN = "run-tail-1";
 
-interface Harness {
-  store: EventStore;
-  shared: Shared;
-  redis: NonNullable<LoadedConfig["redis"]>;
-  cleanup: () => Promise<void>;
+let env: EventStoreHarness | undefined;
+
+async function bootRedis(): Promise<EventStoreHarness> {
+  resetLibLogger();
+  return bootRedisEventStore(RUN, INTEGRATION_REDIS_URL, libLogger);
 }
 
-let env: Harness | undefined;
-
-async function bootRedis(): Promise<Harness> {
+async function bootMemory() {
   resetLibLogger();
-  const loaded = await loadConfig({
-    redisUrl: INTEGRATION_REDIS_URL,
-    logger: libLogger,
-  });
-  if (!loaded.redis) throw new Error("Expected a real Redis client");
-
-  const store = await import("~/runs/eventStore/index.js");
-  const shared = await import("~/runs/eventStore/shared.js");
-  await loaded.redis.del(shared.streamKey(RUN));
-
-  return {
-    store,
-    shared,
-    redis: loaded.redis,
-    cleanup: async () => {
-      await loaded.redis?.del(shared.streamKey(RUN));
-      await loaded.cleanup();
-    },
-  };
-}
-
-async function bootMemory(): Promise<Omit<Harness, "redis">> {
-  resetLibLogger();
-  const loaded = await loadConfig({ logger: libLogger });
-  const store = await import("~/runs/eventStore/index.js");
-  const shared = await import("~/runs/eventStore/shared.js");
-  return {
-    store,
-    shared,
-    cleanup: async () => {
-      await store.dropStream(RUN);
-      await loaded.cleanup();
-    },
-  };
+  return bootMemoryEventStore(RUN, libLogger);
 }
 
 afterEach(async () => {
@@ -289,7 +255,7 @@ describe("tailRun — real Redis", () => {
     });
 
     // Give the async body a turn to run.
-    await new Promise((resolve) => setTimeout(resolve, 200));
+    await sleep(200);
     expect(calls).toBe(1);
     expect(events).toEqual([]);
   });

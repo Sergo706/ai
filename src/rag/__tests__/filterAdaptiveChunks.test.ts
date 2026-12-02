@@ -1,14 +1,10 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-
-import type OpenAI from "openai";
-
+import { beforeEach, describe, expect, it } from "vitest";
+import { aiClients } from "~/config/config.js";
+import { filterAdaptiveChunks } from "~/rag/filterAdaptiveChunks.js";
 import type { PreparedChunk } from "~/types/PrepareScrape.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
-import { libLogger } from "~~/test/test-utils/logger";
 import {
   embeddingFake,
   installEmbeddingFake,
-  offlineClient,
 } from "~~/test/test-utils/streamLlm";
 
 /**
@@ -20,66 +16,14 @@ import {
  * same code path production uses rather than by a hand-written stub.
  */
 
-type Filter = typeof import("~/rag/filterAdaptiveChunks.js");
-
 const DIMENSIONS = 8;
 
-interface Harness {
-  env: LoadedConfig;
-  fake: ReturnType<typeof embeddingFake>;
-  filterAdaptiveChunks: Filter["filterAdaptiveChunks"];
-}
-
-let harness: Harness;
-
-async function boot(): Promise<Harness> {
-  const client: OpenAI = offlineClient();
-  const fake = embeddingFake(DIMENSIONS);
-  installEmbeddingFake(client, fake);
-
-  const env = await loadConfig({
-    logger: libLogger,
-    dimensions: DIMENSIONS,
-    overrides: {
-      embeddingConfig: {
-        client,
-        dimensions: DIMENSIONS,
-        matchingModel: "test-matching",
-        retrievalModel: "test-retrieval",
-      },
-    },
-  });
-
-  return {
-    env,
-    fake,
-    filterAdaptiveChunks: (await import("~/rag/filterAdaptiveChunks.js"))
-      .filterAdaptiveChunks,
-  };
-}
-
-beforeAll(async () => {
-  harness = await boot();
-});
-
-afterAll(async () => {
-  await harness.env.cleanup();
-});
+let fake: ReturnType<typeof embeddingFake>;
 
 beforeEach(() => {
-  harness.fake.inputs.length = 0;
+  fake = embeddingFake(DIMENSIONS);
+  installEmbeddingFake(aiClients("embedding"), fake);
 });
-
-/** The lazily-imported filter, which needs the booted configuration. */
-function harnessFilter<C>(
-  ...args: Parameters<
-    typeof import("~/rag/filterAdaptiveChunks.js").filterAdaptiveChunks<C>
-  >
-): ReturnType<
-  typeof import("~/rag/filterAdaptiveChunks.js").filterAdaptiveChunks<C>
-> {
-  return harness.filterAdaptiveChunks<C>(...args);
-}
 
 describe("filterAdaptiveChunks", () => {
   const config = {
@@ -98,7 +42,7 @@ describe("filterAdaptiveChunks", () => {
   }
 
   it("returns empty results for no incoming chunks", async () => {
-    const result = await harnessFilter(
+    const result = await filterAdaptiveChunks(
       [1, 0, 0, 0, 0, 0, 0, 0],
       [],
       [],
@@ -120,7 +64,7 @@ describe("filterAdaptiveChunks", () => {
       chunk(1, "identical", [1, 0, 0, 0, 0, 0, 0, 0]),
     ];
 
-    const result = await harnessFilter(query, chunks, [], {
+    const result = await filterAdaptiveChunks(query, chunks, [], {
       ...config,
       candidateLimit: 1,
     });
@@ -133,7 +77,7 @@ describe("filterAdaptiveChunks", () => {
   it("drops chunks below minCoverage", async () => {
     const query = [1, 0, 0, 0, 0, 0, 0, 0];
 
-    const result = await harnessFilter(
+    const result = await filterAdaptiveChunks(
       query,
       [chunk(0, "orthogonal", [0, 1, 0, 0, 0, 0, 0, 0])],
       [],
@@ -147,7 +91,7 @@ describe("filterAdaptiveChunks", () => {
     const query = [1, 0, 0, 0, 0, 0, 0, 0];
     // The fake embeds deterministically, so embedding the same text twice
     // produces the same vector and the second chunk is a duplicate.
-    const first = await harnessFilter(
+    const first = await filterAdaptiveChunks(
       query,
       [chunk(0, "same text", [1, 0, 0, 0, 0, 0, 0, 0])],
       [],
@@ -156,7 +100,7 @@ describe("filterAdaptiveChunks", () => {
 
     expect(first.acceptedChunks).toHaveLength(1);
 
-    const second = await harnessFilter(
+    const second = await filterAdaptiveChunks(
       query,
       [chunk(0, "same text", [1, 0, 0, 0, 0, 0, 0, 0])],
       first.newMatchingVectors,
@@ -170,14 +114,14 @@ describe("filterAdaptiveChunks", () => {
 
   it("accepts a duplicate when the authority check bypasses dedupe", async () => {
     const query = [1, 0, 0, 0, 0, 0, 0, 0];
-    const known = await harnessFilter(
+    const known = await filterAdaptiveChunks(
       query,
       [chunk(0, "same text", [1, 0, 0, 0, 0, 0, 0, 0])],
       [],
       config,
     );
 
-    const result = await harnessFilter(
+    const result = await filterAdaptiveChunks(
       query,
       [chunk(0, "same text", [1, 0, 0, 0, 0, 0, 0, 0])],
       known.newMatchingVectors,
@@ -192,7 +136,7 @@ describe("filterAdaptiveChunks", () => {
   it("counts a non-duplicate as a plain acceptance, not an authority one", async () => {
     const query = [1, 0, 0, 0, 0, 0, 0, 0];
 
-    const result = await harnessFilter(
+    const result = await filterAdaptiveChunks(
       query,
       [chunk(0, "unique text", [1, 0, 0, 0, 0, 0, 0, 0])],
       [],
@@ -206,7 +150,7 @@ describe("filterAdaptiveChunks", () => {
   it("embeds every candidate once", async () => {
     const query = [1, 0, 0, 0, 0, 0, 0, 0];
 
-    const result = await harnessFilter(
+    const result = await filterAdaptiveChunks(
       query,
       [
         chunk(0, "text one", [1, 0, 0, 0, 0, 0, 0, 0]),
@@ -216,11 +160,11 @@ describe("filterAdaptiveChunks", () => {
       config,
     );
 
-    expect(harness.fake.inputs).toEqual(["text one", "text two"]);
+    expect(fake.inputs).toEqual(["text one", "text two"]);
     // Both candidates were embedded, but their matching vectors are identical
     // (the fake is deterministic), so the second is a duplicate and only one
     // vector is kept.
-    expect(harness.fake.inputs).toHaveLength(2);
+    expect(fake.inputs).toHaveLength(2);
     expect(result.newMatchingVectors).toHaveLength(1);
     expect(result.rejectedAsDuplicate).toBe(1);
   });

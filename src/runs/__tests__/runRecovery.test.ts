@@ -16,6 +16,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock("../../models/runLease.js", () => ({
   findResumableRuns: h.findResumableRuns,
+  getDbTimeMs: () => Promise.resolve(Date.now()),
   INSTANCE_ID: "test-host:1:0",
   getLeaseTtlMs: () => 60_000,
   reopenRunForRetry: vi.fn(),
@@ -30,8 +31,7 @@ vi.mock("../resumerRegistry.js", () => ({
   findRunResumer: h.findRunResumer,
 }));
 
-const { startRunRecovery, getMaxResumeAttempts } =
-  await import("../runRecovery.js");
+import { getMaxResumeAttempts, startRunRecovery } from "../runRecovery.js";
 const MAX_RESUME_ATTEMPTS = getMaxResumeAttempts();
 
 /**

@@ -1,3 +1,4 @@
+import { MiniCache } from "@riavzon/utils";
 import type Redis from "ioredis";
 import { sql, type Kysely } from "kysely";
 
@@ -84,5 +85,12 @@ export async function redisIsReachable(redis: Redis): Promise<boolean> {
     return reply === "PONG";
   } catch {
     return false;
+  }
+}
+
+/** Clear an in-memory `MiniCache` storage instance between unit tests. */
+export function clearConfiguredCache(storage: unknown): void {
+  if (storage instanceof MiniCache) {
+    storage.clear();
   }
 }

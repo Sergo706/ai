@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
+import type { Kysely } from "kysely";
+import { cachedTurn } from "~/agents/cachedTurn.js";
+import { aiClients, getDb } from "~/config/config.js";
+import type { Database } from "~/db/schema.js";
 import { fromJson, toJson, toVec } from "~/db/utils.js";
-import { clearRuns, registerRun } from "~/runs/runRegistry.js";
+import { clearRuns, getRun, registerRun } from "~/runs/runRegistry.js";
 import { streamFromRun } from "~/runs/streamFromRun.js";
-import {
-  libLog,
-  libLogger,
-  resetLibLogger,
-} from "~~/test/test-utils/logger.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config.js";
+import { truncateAll } from "~~/test/test-utils/services";
+import { insertConversation } from "~~/test/test-utils/dbFixtures";
+import { libLog, libLogger, resetLibLogger } from "~~/test/test-utils/logger";
+import { drainStream } from "~~/test/test-utils/stream";
 import {
   embeddingFake,
   embeddingVector,
   installEmbeddingFake,
-  offlineClient,
-} from "~~/test/test-utils/streamLlm.js";
+} from "~~/test/test-utils/streamLlm";
 
 /**
  * `cachedTurn` is the semantic-cache shortcut in front of a chat turn.
@@ -27,29 +27,12 @@ import {
 
 const DIMENSIONS = 8;
 
-type CachedTurn = typeof import("~/agents/cachedTurn.js");
-type Db = ReturnType<LoadedConfig["mod"]["getDb"]>;
-
-let env: LoadedConfig;
-let cachedTurn: CachedTurn["cachedTurn"];
-let db: Db;
+let db: Kysely<Database>;
 let fake: ReturnType<typeof embeddingFake>;
 
-/** Creates an empty conversation the cache may write a replay into. */
-async function newConversation(userId = "u-cache"): Promise<number> {
-  const row = await db
-    .insertInto("conversations")
-    .values({ user_id: userId, title: "cache" })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  return row.id;
-}
+const newConversation = (userId = "u-cache"): Promise<number> =>
+  insertConversation(db, { userId, title: "cache" });
 
-/**
- * Stores one earlier exchange, embedding the user message with the vector the
- * fake provider will produce for the same text. That is what makes a repeat of
- * `question` a hit.
- */
 async function seedExchange(args: {
   conversationId: number;
   question: string;
@@ -88,24 +71,11 @@ async function messageCount(conversationId: number): Promise<number> {
 
 beforeEach(async () => {
   resetLibLogger();
-  const client = offlineClient();
+  clearRuns();
+  db = getDb();
+  await truncateAll(db, "sqlite");
   fake = embeddingFake(DIMENSIONS);
-  installEmbeddingFake(client, fake);
-  env = await loadConfig({
-    logger: libLogger,
-    dimensions: DIMENSIONS,
-    overrides: {
-      embeddingConfig: {
-        client,
-        dimensions: DIMENSIONS,
-        matchingModel: "test-matching",
-        retrievalModel: "test-retrieval",
-      },
-    },
-  });
-  db = env.mod.getDb();
-  cachedTurn = (await import("~/agents/cachedTurn.js")).cachedTurn;
-  fake.inputs.length = 0;
+  installEmbeddingFake(aiClients("embedding"), fake);
 });
 
 afterEach(() => {
@@ -210,7 +180,7 @@ describe("cachedTurn", () => {
       { type: "done" },
     ]);
     expect(run.eventIds).toHaveLength(2);
-    expect(run.disposal).toBeTypeOf("function");
+    expect(getRun("run-cached-1")).toBe(run);
 
     const row = await db
       .selectFrom("runs")
@@ -243,18 +213,14 @@ describe("cachedTurn", () => {
       runId: run.id,
       log: libLogger,
     });
-    const reader = replayStream.getReader();
-    const decoder = new TextDecoder();
-    let sse = "";
-    // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      sse += decoder.decode(value, { stream: true });
-    }
+    const sse = await drainStream(replayStream);
     expect(sse).toContain(`"runId":"run-cached-1"`);
     expect(sse).toContain(`"type":"chunk","text":"Paris"`);
     expect(sse).toContain(`"type":"done"`);
+
+    // Invoking the scheduled disposal callback must evict the cached run handle.
+    run.disposal?.();
+    expect(getRun("run-cached-1")).toBeUndefined();
   });
 
   it("leaves a managed run untouched when the cache misses", async () => {

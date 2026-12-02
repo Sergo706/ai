@@ -76,7 +76,7 @@ describe("loadConfig", () => {
   it("configures SQLite with the same schema", async () => {
     env = await loadConfig({ dialect: "sqlite" });
 
-    expect(typeof env.mod.getConfiguration().db).toBe("string");
+    expect(env.mod.getConfiguration().db).toBe(env.sqlitePath);
 
     const row = await env.mod
       .getDb()

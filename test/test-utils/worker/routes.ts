@@ -1,38 +1,32 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { sql } from "kysely";
 import { CLOCK_OFFSET_MS } from "./clock";
-import { getConfiguration, getDb } from "../../../src/config/config";
+import { getDb } from "../../../src/config/config";
 import {
   INSTANCE_ID,
   claimRun,
   requestAbort,
 } from "../../../src/models/runLease";
-import { getRunById } from "../../../src/models/runs";
 import { persistChatRun } from "../../../src/models/persistChatRun";
 import { TraceCollector } from "../../../src/chat/traceCollector";
 import { retryRun } from "../../../src/runs/retryRun";
 import { startRuns } from "../../../src/runs/boot";
+import { listRuns } from "../../../src/runs/runRegistry";
 import { startRunRecovery } from "../../../src/runs/runRecovery";
-import { streamFromStore } from "../../../src/runs/streamFromStore";
-import {
-  appendEvent,
-  dropStream,
-  nextId,
-  readPage,
-} from "../../../src/runs/eventStore";
 import {
   asNumber,
   asStartBody,
   asString,
-  drainSse,
   readJsonBody,
   sendJson,
 } from "./http";
+import { dispatchStreamRoute } from "./streamRoutes";
 import { readJournal, startTrackedWorkflow } from "./workflow";
 
 /** Mutable lifecycle state owned by one worker process. */
 export interface WorkerState {
   running: Map<string, Promise<unknown>>;
+  isSqlite: boolean;
   stopBoot?: () => void;
   stopRecovery?: () => void;
 }
@@ -45,6 +39,8 @@ async function dispatch(
   const url = new URL(req.url ?? "/", "http://127.0.0.1");
   const route = `${req.method ?? "GET"} ${url.pathname}`;
 
+  if (await dispatchStreamRoute(route, url, req, res)) return;
+
   switch (route) {
     case "GET /health":
       sendJson(res, 200, {
@@ -52,6 +48,13 @@ async function dispatch(
         pid: process.pid,
         clockOffsetMs: CLOCK_OFFSET_MS,
         nowMs: Date.now(),
+      });
+      return;
+
+    case "GET /metrics":
+      sendJson(res, 200, {
+        localRunCount: listRuns().length,
+        runningTasks: state.running.size,
       });
       return;
 
@@ -111,11 +114,20 @@ async function dispatch(
       const raw = await readJsonBody(req);
       const runId = asString(raw, "runId");
       const ageMs = asNumber(raw, "ageMs");
-      await sql`
-        update runs
-        set claimed_at = now() - (${ageMs}::int * interval '1 millisecond')
-        where id = ${runId}
-      `.execute(getDb());
+      if (state.isSqlite) {
+        const modifier = `-${(ageMs / 1_000).toFixed(3)} seconds`;
+        await sql`
+          update runs
+          set claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ${modifier})
+          where id = ${runId}
+        `.execute(getDb());
+      } else {
+        await sql`
+          update runs
+          set claimed_at = now() - (${ageMs}::int * interval '1 millisecond')
+          where id = ${runId}
+        `.execute(getDb());
+      }
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -130,10 +142,14 @@ async function dispatch(
 
     case "POST /persistChatRun": {
       const raw = await readJsonBody(req);
+      const trace = new TraceCollector();
+      if (typeof raw.text === "string" && raw.text.length > 0) {
+        trace.apply({ type: "chunk", text: raw.text });
+      }
       await persistChatRun({
         runId: asString(raw, "runId"),
         conversationId: asNumber(raw, "conversationId"),
-        trace: new TraceCollector(),
+        trace,
         toolsUsed: [],
         status: asString(raw, "status") as "finished" | "aborted" | "failed",
       });
@@ -146,65 +162,6 @@ async function dispatch(
         asString(await readJsonBody(req), "runId"),
       );
       sendJson(res, 200, outcome);
-      return;
-    }
-
-    case "POST /append": {
-      const raw = await readJsonBody(req);
-      const runId = asString(raw, "runId");
-      const count = asNumber(raw, "count");
-      const done = raw.done === true;
-      let last = (raw.lastId as string | undefined) ?? nextId(undefined);
-      for (let index = 0; index < count; index++) {
-        last = nextId(last);
-        await appendEvent(
-          runId,
-          last,
-          done ? { type: "done" } : { type: "chunk", text: String(index) },
-        );
-      }
-      sendJson(res, 200, { lastId: last });
-      return;
-    }
-
-    case "POST /page": {
-      const raw = await readJsonBody(req);
-      const page = await readPage(
-        asString(raw, "runId"),
-        asString(raw, "afterId"),
-        asNumber(raw, "count", 500),
-      );
-      sendJson(res, 200, {
-        ids: page.ids,
-        events: page.events,
-        lastId: page.lastId,
-        ...(page.truncated === true ? { truncated: true } : {}),
-      });
-      return;
-    }
-
-    case "POST /stream": {
-      const raw = await readJsonBody(req);
-      const runId = asString(raw, "runId");
-      const since = typeof raw.since === "string" ? raw.since : undefined;
-      const stream = streamFromStore({
-        runId,
-        since,
-        log: getConfiguration().logger,
-        heartbeatMs: 5_000,
-        isRunAlive: async () => {
-          const row = await getRunById(runId);
-          return row?.status === "running";
-        },
-      });
-      const frames = await drainSse(stream);
-      sendJson(res, 200, { frames });
-      return;
-    }
-
-    case "POST /dropStream": {
-      await dropStream(asString(await readJsonBody(req), "runId"));
-      sendJson(res, 200, { ok: true });
       return;
     }
 

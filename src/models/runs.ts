@@ -7,7 +7,7 @@ import type {
   StoredRun,
   UpdateRunArgs,
 } from "../types/RunModel";
-import { staleCutoff } from "./runLease";
+import { getLeaseTtlMs, staleCutoff } from "./runLease";
 
 /**
  * Insert a new run row in the `running` state.
@@ -71,8 +71,18 @@ export async function updateRun(args: UpdateRunArgs): Promise<void> {
   if (args.onlyIfAttempts !== undefined) {
     query = query.where("attempts", "=", args.onlyIfAttempts);
   }
-  if (args.onlyIfStale === true) {
-    const staleBefore = staleCutoff();
+
+  if (args.onlyIfStale === true || args.onlyIfOlderThanMs !== undefined) {
+    const staleBefore =
+      args.onlyIfOlderThanMs !== undefined
+        ? dbTimestamp(
+            -Math.max(
+              args.onlyIfStale === true ? getLeaseTtlMs() : 0,
+              args.onlyIfOlderThanMs,
+            ),
+          )
+        : staleCutoff();
+
     query = query.where((eb) =>
       eb.or([
         eb.and([
@@ -92,6 +102,7 @@ export async function updateRun(args: UpdateRunArgs): Promise<void> {
       ]),
     );
   }
+
   await query.execute();
 }
 

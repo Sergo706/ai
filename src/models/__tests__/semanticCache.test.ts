@@ -1,18 +1,18 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-
-import type OpenAI from "openai";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
-
+import { aiClients, getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
 import { toJson, toVec } from "~/db/utils.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
-import { libLog, libLogger } from "~~/test/test-utils/logger";
+import * as cache from "~/chat/semanticCacheReply.js";
+import { truncateAll } from "~~/test/test-utils/services";
+import { insertConversation } from "~~/test/test-utils/dbFixtures";
+import { libLog, libLogger, resetLibLogger } from "~~/test/test-utils/logger";
 import {
   embeddingFake,
   embeddingVector,
   installEmbeddingFake,
-  offlineClient,
 } from "~~/test/test-utils/streamLlm";
+import * as model from "../chatSemanticCache.js";
 
 /**
  * The chat semantic cache.
@@ -24,43 +24,7 @@ import {
  * The embedding helpers it depends on are covered by `rag/__tests__`.
  */
 
-type SemanticCache = typeof import("~/chat/semanticCacheReply.js");
-type CacheModel = typeof import("../chatSemanticCache.js");
-
-interface Harness {
-  env: LoadedConfig;
-  db: Kysely<Database>;
-  cache: SemanticCache;
-  model: CacheModel;
-  fake: ReturnType<typeof embeddingFake>;
-}
-
 const DIMENSIONS = 8;
-
-async function boot(dimensions = DIMENSIONS): Promise<Harness> {
-  const client: OpenAI = offlineClient();
-  const fake = embeddingFake(dimensions);
-  installEmbeddingFake(client, fake);
-  const env = await loadConfig({
-    logger: libLogger,
-    dimensions,
-    overrides: {
-      embeddingConfig: {
-        client,
-        dimensions,
-        matchingModel: "test-matching",
-        retrievalModel: "test-retrieval",
-      },
-    },
-  });
-  return {
-    env,
-    db: env.mod.getDb(),
-    cache: await import("~/chat/semanticCacheReply.js"),
-    model: await import("../chatSemanticCache.js"),
-    fake,
-  };
-}
 
 async function seedExchange(
   db: Kysely<Database>,
@@ -107,29 +71,22 @@ async function seedExchange(
 }
 
 /** A fresh conversation the cache may legitimately write the replay into. */
-async function newConversation(db: Kysely<Database>): Promise<number> {
-  const row = await db
-    .insertInto("conversations")
-    .values({ user_id: "u-1", title: "target" })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  return row.id;
-}
+const newConversation = (db: Kysely<Database>): Promise<number> =>
+  insertConversation(db, { title: "target" });
 
-let harness: Harness;
-
-beforeAll(async () => {
-  harness = await boot();
-});
+let db: Kysely<Database>;
+let fake: ReturnType<typeof embeddingFake>;
 
 beforeEach(async () => {
-  await harness.env.truncate();
-  harness.fake.inputs.length = 0;
+  resetLibLogger();
+  db = getDb();
+  await truncateAll(db, "sqlite");
+  fake = embeddingFake(DIMENSIONS);
+  installEmbeddingFake(aiClients("embedding"), fake);
 });
 
 describe("checkChatSemanticCache", () => {
   it("returns the stored answer for an identical question", async () => {
-    const { db, model } = harness;
     const question = "how do I rotate a secret";
     await seedExchange(db, {
       question,
@@ -148,7 +105,6 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("misses when the nearest question is below the threshold", async () => {
-    const { db, model } = harness;
     await seedExchange(db, { question: "unrelated", answer: "nope" });
     const orthogonal = Array.from({ length: DIMENSIONS }, (_, index) =>
       index === 0 ? 1 : 0,
@@ -160,7 +116,7 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("misses when nothing has been cached", async () => {
-    const hit = await harness.model.checkChatSemanticCache(
+    const hit = await model.checkChatSemanticCache(
       embeddingVector("anything", DIMENSIONS),
       0.5,
       24,
@@ -171,7 +127,6 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("misses when the assistant turn is empty", async () => {
-    const { db, model } = harness;
     const question = "empty answer";
     const conversation = await db
       .insertInto("conversations")
@@ -199,7 +154,6 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("misses when the cached reply used a poisoned tool", async () => {
-    const { db, model } = harness;
     const question = "what is the weather";
     await seedExchange(db, {
       question,
@@ -218,7 +172,6 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("hits when the cached reply used only benign tools", async () => {
-    const { db, model } = harness;
     const question = "summarise this";
     await seedExchange(db, {
       question,
@@ -237,7 +190,6 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("ignores a cached exchange older than the window", async () => {
-    const { db, model } = harness;
     const question = "an old question";
     await seedExchange(db, {
       question,
@@ -263,7 +215,6 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("pairs the answer that follows the matched question", async () => {
-    const { db, model } = harness;
     const first = "first question";
     const conversation = await db
       .insertInto("conversations")
@@ -310,7 +261,6 @@ describe("checkChatSemanticCache", () => {
   });
 
   it("scopes cache hits to userId when provided and stays unscoped when omitted", async () => {
-    const { db, model } = harness;
     const question = "what is my account balance";
     await seedExchange(db, {
       userId: "user-a",
@@ -342,7 +292,6 @@ describe("tryCachedReply", () => {
   const log = () => libLogger;
 
   it("replays a cached answer into the conversation", async () => {
-    const { db, cache } = harness;
     const question = "how do I rotate a secret";
     const embedding = embeddingVector(question, DIMENSIONS);
     await seedExchange(db, { question, answer: "use the vault", embedding });
@@ -362,7 +311,6 @@ describe("tryCachedReply", () => {
   });
 
   it("returns a readable stream when the caller asked for one", async () => {
-    const { db, cache } = harness;
     const question = "streamed question";
     const embedding = embeddingVector(question, DIMENSIONS);
     await seedExchange(db, { question, answer: "streamed answer", embedding });
@@ -384,7 +332,6 @@ describe("tryCachedReply", () => {
   });
 
   it("writes the replayed exchange into the target conversation", async () => {
-    const { db, cache } = harness;
     const question = "a repeated question";
     const embedding = embeddingVector(question, DIMENSIONS);
     await seedExchange(db, {
@@ -421,7 +368,6 @@ describe("tryCachedReply", () => {
   });
 
   it("returns null when the caller's evaluator says to skip", async () => {
-    const { cache } = harness;
     const embedding = embeddingVector("skipped", DIMENSIONS);
 
     const result = await cache.tryCachedReply(
@@ -442,7 +388,6 @@ describe("tryCachedReply", () => {
   });
 
   it("consults the evaluator when one is supplied", async () => {
-    const { db, cache } = harness;
     const question = "evaluated question";
     const embedding = embeddingVector(question, DIMENSIONS);
     await seedExchange(db, { question, answer: "cached", embedding });
@@ -470,8 +415,6 @@ describe("tryCachedReply", () => {
   });
 
   it("returns null on a miss", async () => {
-    const { cache } = harness;
-
     const result = await cache.tryCachedReply([], {
       convId: 1,
       message: "never cached",
@@ -486,7 +429,6 @@ describe("tryCachedReply", () => {
   });
 
   it("skips a cached reply that used a poison tool", async () => {
-    const { db, cache } = harness;
     const question = "what is the weather";
     const embedding = embeddingVector(question, DIMENSIONS);
     await seedExchange(db, {
@@ -510,7 +452,6 @@ describe("tryCachedReply", () => {
   });
 
   it("logs the match id on a hit", async () => {
-    const { db, cache } = harness;
     const question = "logged question";
     const embedding = embeddingVector(question, DIMENSIONS);
     const seeded = await seedExchange(db, {

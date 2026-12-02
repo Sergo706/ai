@@ -10,6 +10,7 @@ import {
   resetLibLogger,
 } from "~~/test/test-utils/logger.js";
 import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config.js";
+import { parseToolError } from "~~/test/test-utils/tools";
 import type { ToolExecutionContext } from "~/types/ToolExecutionTypes.js";
 
 /**
@@ -36,13 +37,7 @@ let mod: {
   config: typeof import("~/config/config.js");
 };
 
-/** What `toolError()` produces, parsed so assertions can name the code. */
-function errorOf(result: unknown): { code: string; message: string } {
-  const parsed = JSON.parse(result as string) as {
-    error: { code: string; message: string };
-  };
-  return parsed.error;
-}
+const errorOf = parseToolError;
 
 /** Reads a key the handler is expected to have written, failing loudly if not. */
 async function readWritten(key: string): Promise<string> {

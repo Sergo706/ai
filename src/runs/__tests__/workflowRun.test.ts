@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { silentLogger } from "~~/test/test-utils/logger";
 
 /**
  * The lifecycle itself is what these tests cover, so the three modules that
@@ -44,19 +45,10 @@ vi.mock("../../models/runCheckpoint.js", () => ({
   loadCheckpoint: h.loadCheckpoint,
 }));
 
-const { runWorkflow } = await import("../workflowRun.js");
-const { WorkflowAbortedError: ResearchAbortedError } =
-  await import("../../agentic-loop/executionContext.js");
+import { WorkflowAbortedError as ResearchAbortedError } from "../../agentic-loop/executionContext.js";
+import { runWorkflow } from "../workflowRun.js";
 
-const log = {
-  trace: () => {},
-  debug: () => {},
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-  fatal: () => {},
-  child: () => log,
-} as never;
+const log = silentLogger();
 
 const baseOptions = {
   kind: "workflow" as const,

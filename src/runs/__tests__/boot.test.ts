@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-
-import { libLogger, resetLibLogger } from "~~/test/test-utils/logger.js";
+import { sleep } from "~~/test/test-utils/async";
+import { libLog, libLogger, resetLibLogger } from "~~/test/test-utils/logger";
 
 const h = vi.hoisted(() => ({
   markStaleRunsInterrupted: vi.fn<() => Promise<number>>(),
@@ -25,7 +25,7 @@ vi.mock("../runRecovery.js", () => ({
   startRunRecovery: h.startRunRecovery,
 }));
 
-const { startRuns } = await import("../boot.js");
+import { startRuns } from "../boot.js";
 
 beforeEach(() => {
   resetLibLogger();
@@ -48,26 +48,55 @@ describe("startRuns", () => {
     h.startRunRecovery.mockReturnValue(stopRecovery);
 
     const stop = startRuns();
+
     // Stop immediately while markStaleRunsInterrupted() is still pending.
     stop();
-
     resolveReconcile(2);
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await sleep(10);
 
     expect(h.startRunRecovery).not.toHaveBeenCalled();
     expect(stopRecovery).not.toHaveBeenCalled();
+    expect(libLog.warn).toHaveBeenCalledWith(
+      { count: 2, instance: "boot-test:1:0" },
+      "[runs] Marked abandoned runs as interrupted",
+    );
   });
 
   it("stops the recovery sweeper when stop() is called after reconciliation finishes", async () => {
     h.markStaleRunsInterrupted.mockResolvedValue(0);
+    h.listRunResumers.mockReturnValue([{ kind: "workflow" }, { kind: "chat" }]);
     const stopRecovery = vi.fn();
     h.startRunRecovery.mockReturnValue(stopRecovery);
 
     const stop = startRuns();
-    await new Promise((resolve) => setTimeout(resolve, 10));
+    await sleep(10);
 
+    expect(libLog.warn).not.toHaveBeenCalled();
+    expect(libLog.info).toHaveBeenCalledWith(
+      { instance: "boot-test:1:0", kinds: ["workflow", "chat"] },
+      "[runs] Recovery sweeper started",
+    );
     expect(h.startRunRecovery).toHaveBeenCalledTimes(1);
     expect(stopRecovery).not.toHaveBeenCalled();
+
+    stop();
+    expect(stopRecovery).toHaveBeenCalledTimes(1);
+  });
+
+  it("logs reconciliation errors and still starts recovery when not stopped", async () => {
+    const failure = new Error("db unreachable");
+    h.markStaleRunsInterrupted.mockRejectedValue(failure);
+    const stopRecovery = vi.fn();
+    h.startRunRecovery.mockReturnValue(stopRecovery);
+
+    const stop = startRuns();
+    await sleep(10);
+
+    expect(libLog.error).toHaveBeenCalledWith(
+      { err: failure },
+      "[runs] Could not reconcile interrupted runs",
+    );
+    expect(h.startRunRecovery).toHaveBeenCalledTimes(1);
 
     stop();
     expect(stopRecovery).toHaveBeenCalledTimes(1);

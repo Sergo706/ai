@@ -1,14 +1,5 @@
 import { vi } from "vitest";
 
-/**
- * Fake OpenAI client.
- *
- * The agents reach the model through `client.chat.completions.create`. That
- * method is the transport boundary — the one thing that genuinely cannot run
- * offline — so it is what gets faked. Prompt construction, the zod round trip
- * and the `llmSchemaParser` retry loop all still execute for real.
- */
-
 export interface CapturedChatCall {
   model?: string;
   messages: readonly { role: string; content?: unknown }[];

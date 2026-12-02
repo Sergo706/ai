@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { makeSpyLogger, silentLogger } from "~~/test/test-utils/logger";
+import { drainAvailable } from "~~/test/test-utils/stream";
 import type { TailRunParams } from "../types.js";
 
 /**
@@ -22,14 +24,9 @@ vi.mock("../eventStore", () => ({
   FIRST_ID: storeMock.FIRST_ID,
 }));
 
-const { streamFromStore } = await import("../streamFromStore.js");
+import { streamFromStore } from "../streamFromStore.js";
 
-const log = {
-  debug: () => {},
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-} as never;
+const log = silentLogger();
 
 /**
  * The `tailRun` params captured for one call.
@@ -41,35 +38,8 @@ function captured(call = 0): TailRunParams {
   return storeMock.tailRun.mock.calls[call][0];
 }
 
-/**
- * Reads every frame already queued without waiting for `done`.
- *
- * A live stream stays open on purpose; a drain that waited for `done` would
- * hang until the test timeout.
- */
-async function drain(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  try {
-    for (;;) {
-      const next = await Promise.race([
-        reader.read(),
-        new Promise<null>((resolve) => {
-          setTimeout(() => {
-            resolve(null);
-          }, 5);
-        }),
-      ]);
-      if (next === null || next.done) break;
-      text += decoder.decode(next.value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
-  return text;
-}
+const drain = (stream: ReadableStream<Uint8Array>): Promise<string> =>
+  drainAvailable(stream, 5);
 
 function parse(text: string): Record<string, unknown>[] {
   return text
@@ -127,18 +97,11 @@ describe("streamFromStore", () => {
     });
 
     it("logs the attach with the cursor it used", () => {
-      const logger = {
-        debug: vi.fn(),
-        info: () => {},
-        warn: () => {},
-        error: () => {},
-      };
+      const { logger, spies } = makeSpyLogger();
 
-      void drain(
-        streamFromStore(params({ since: "5-0", log: logger as never })),
-      );
+      void drain(streamFromStore(params({ since: "5-0", log: logger })));
 
-      expect(logger.debug).toHaveBeenCalledWith(
+      expect(spies.debug).toHaveBeenCalledWith(
         { runId: "run-1", since: "5-0" },
         "[runs] Attached a reader through the event store",
       );

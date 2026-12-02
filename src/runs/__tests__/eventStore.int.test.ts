@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it } from "vitest";
-
 import { INTEGRATION_REDIS_URL } from "~~/test/integration.setup";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
+import {
+  bootMemoryEventStore,
+  bootRedisEventStore,
+  type EventStoreHarness,
+} from "~~/test/test-utils/runs";
 
 /**
  * The run event log, against a real Redis.
@@ -13,58 +16,14 @@ import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
  * arithmetic would be invisible there.
  */
 
-type EventStore = typeof import("../eventStore/index.js");
-type Shared = typeof import("../eventStore/shared.js");
-
-interface Harness {
-  store: EventStore;
-  shared: Shared;
-  /** The raw ioredis client the backend is talking to. */
-  redis: NonNullable<LoadedConfig["redis"]>;
-  cleanup: () => Promise<void>;
-}
-
 const RUN = "run-int-1";
 
-/**
- * `redisStreams()` reads the client from the process-wide configuration, so the
- * module has to be imported after `loadConfig` and the client has to be a real
- * server rather than `MiniCache`.
- */
-async function bootRedis(): Promise<Harness> {
-  const env = await loadConfig({ redisUrl: INTEGRATION_REDIS_URL });
-  if (!env.redis) throw new Error("Expected a real Redis client");
+const bootRedis = (): Promise<EventStoreHarness> =>
+  bootRedisEventStore(RUN, INTEGRATION_REDIS_URL);
 
-  const store = await import("../eventStore/index.js");
-  const shared = await import("../eventStore/shared.js");
+const bootMemory = () => bootMemoryEventStore(RUN);
 
-  // A previous run of this file may have left entries behind.
-  await env.redis.del(shared.streamKey(RUN));
-
-  return {
-    store,
-    shared,
-    redis: env.redis,
-    cleanup: async () => {
-      await env.redis?.del(shared.streamKey(RUN));
-      await env.cleanup();
-    },
-  };
-}
-
-/** Boots the memory backend (no `redisUrl`), which `MiniCache` represents. */
-async function bootMemory(): Promise<{
-  store: EventStore;
-  shared: Shared;
-  cleanup: () => Promise<void>;
-}> {
-  const env = await loadConfig();
-  const store = await import("../eventStore/index.js");
-  const shared = await import("../eventStore/shared.js");
-  return { store, shared, cleanup: env.cleanup };
-}
-
-let env: Harness | undefined;
+let env: EventStoreHarness | undefined;
 
 afterEach(async () => {
   await env?.cleanup();

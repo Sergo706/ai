@@ -1,4 +1,7 @@
 import { describe, expect, it } from "vitest";
+import { silentLogger } from "~~/test/test-utils/logger";
+import { makeRunHandle } from "~~/test/test-utils/runs";
+import { drainAvailable } from "~~/test/test-utils/stream";
 
 import type { StoredEvent } from "../../types/Chat.js";
 import { streamFromRun } from "../streamFromRun.js";
@@ -15,29 +18,12 @@ import type { RunHandle } from "../types.js";
  * than passing positions.
  */
 
-const log = {
-  debug: () => {},
-  info: () => {},
-  warn: () => {},
-  error: () => {},
-} as never;
+const log = silentLogger();
 
 /** Ids chosen so string and numeric ordering disagree: `-10` must follow `-9`. */
 const IDS = ["1000-0", "1000-1", "1000-2", "1000-3", "1000-4"];
 
-function handle(partial: Partial<RunHandle> = {}): RunHandle {
-  return {
-    id: "run-1",
-    kind: "workflow",
-    startedAt: Date.now(),
-    status: "running",
-    events: [],
-    eventIds: [],
-    controller: new AbortController(),
-    subscribers: new Set(),
-    ...partial,
-  };
-}
+const handle = makeRunHandle;
 
 /**
  * Builds a handle whose events and ids line up.
@@ -53,37 +39,8 @@ function withEvents(events: StoredEvent[], partial: Partial<RunHandle> = {}) {
   });
 }
 
-/**
- * Reads every frame that is already queued, then cancels.
- *
- * A live run's stream deliberately stays open, so a drain that waited for
- * `done` would hang until the test timeout. Reads race a zero-delay timer: the
- * stream resolves queued chunks immediately, and the timer is what notices that
- * nothing more is coming.
- */
-async function drain(stream: ReadableStream<Uint8Array>): Promise<string> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  try {
-    for (;;) {
-      const next = await Promise.race([
-        reader.read(),
-        new Promise<null>((resolve) =>
-          setTimeout(() => {
-            resolve(null);
-          }, 5),
-        ),
-      ]);
-      if (next === null || next.done) break;
-      text += decoder.decode(next.value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => undefined);
-    reader.releaseLock();
-  }
-  return text;
-}
+const drain = (stream: ReadableStream<Uint8Array>): Promise<string> =>
+  drainAvailable(stream, 5);
 
 function parse(text: string): Record<string, unknown>[] {
   return text

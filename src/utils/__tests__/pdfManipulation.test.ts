@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { deflateSync } from "node:zlib";
+import { PDFDocument } from "pdf-lib";
 
 import { createPdf, readPdf } from "~/utils/pdfManipulation.js";
 
@@ -93,7 +94,6 @@ describe("createPdf", () => {
 
     // `pdf-parse` does not surface Subject or Keywords in `getInfo()`, so the
     // write path is verified against the document itself.
-    const { PDFDocument } = await import("pdf-lib");
     const doc = await PDFDocument.load(result.buffer);
     expect(doc.getSubject()).toBe("numbers");
     // `pdf-lib` joins keyword arrays with a single space.
@@ -129,7 +129,6 @@ describe("createPdf", () => {
 
   it("defaults the page size to A4", async () => {
     const result = await createPdf({ pages: [{ action: "add", items: [] }] });
-    const { PDFDocument } = await import("pdf-lib");
     const doc = await PDFDocument.load(result.buffer);
     const size = doc.getPage(0).getSize();
     expect(size.width).toBeCloseTo(595.28, 2);
@@ -217,7 +216,6 @@ describe("createPdf", () => {
       ],
     });
 
-    const { PDFDocument } = await import("pdf-lib");
     const doc = await PDFDocument.load(result.buffer);
     expect(doc.getPageCount()).toBe(1);
     expect(result.buffer.length).toBeGreaterThan(1_000);
@@ -375,7 +373,6 @@ describe("readPdf", () => {
     // Author are the only `?? "N/A"` fallbacks reachable from a real document.
     // This pins that they fire, and that the stamped fields are reported rather
     // than blanked by the same code path.
-    const { PDFDocument } = await import("pdf-lib");
     const doc = await PDFDocument.create();
     doc.addPage();
     const bare = Buffer.from(await doc.save());

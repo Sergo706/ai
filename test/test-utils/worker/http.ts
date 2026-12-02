@@ -44,16 +44,68 @@ export function asNumber(
 }
 
 export function asStartBody(raw: Record<string, unknown>): StartRunBody {
-  const { runId, phases, stepMs, name, publishEvents } = raw;
+  const {
+    runId,
+    phases,
+    stepMs,
+    name,
+    publishEvents,
+    failTransientAtPhase,
+    pauseBeforeFailMs,
+    pauseBeforeFinishMs,
+  } = raw;
   if (typeof runId !== "string") throw new Error("runId must be a string");
   if (!Array.isArray(phases) || phases.some((p) => typeof p !== "string")) {
     throw new Error("phases must be a string array");
   }
   if (typeof stepMs !== "number") throw new Error("stepMs must be a number");
   const out: StartRunBody = { runId, phases: phases as string[], stepMs };
+
   if (typeof name === "string") out.name = name;
+
   if (publishEvents === true) out.publishEvents = true;
+  if (typeof failTransientAtPhase === "string") {
+    out.failTransientAtPhase = failTransientAtPhase;
+  }
+
+  if (typeof pauseBeforeFailMs === "number") {
+    out.pauseBeforeFailMs = pauseBeforeFailMs;
+  }
+
+  if (typeof pauseBeforeFinishMs === "number") {
+    out.pauseBeforeFinishMs = pauseBeforeFinishMs;
+  }
+
   return out;
+}
+
+/** Stream a `ReadableStream<Uint8Array>` as a live `text/event-stream` HTTP response. */
+export async function pipeSseStream(
+  stream: ReadableStream<Uint8Array>,
+  req: IncomingMessage,
+  res: ServerResponse,
+): Promise<void> {
+  res.writeHead(200, {
+    "content-type": "text/event-stream",
+    "cache-control": "no-cache",
+    connection: "keep-alive",
+  });
+  res.flushHeaders();
+
+  const reader = stream.getReader();
+  req.on("close", () => {
+    void reader.cancel().catch(() => undefined);
+  });
+
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!res.writableEnded) res.write(value);
+    }
+  } finally {
+    if (!res.writableEnded) res.end();
+  }
 }
 
 /** Drain a `ReadableStream<Uint8Array>` of SSE frames into structured entries. */

@@ -1,10 +1,12 @@
 import type {
   JournalRow,
+  LocalPublishResult,
   RetryOutcome,
   StreamFrame,
   WorkerApi,
   WorkerEventPage,
   WorkerHealth,
+  WorkerMetrics,
 } from "./types";
 
 export async function workerRequest<T>(
@@ -40,6 +42,7 @@ export async function workerRequest<T>(
 export function createWorkerApi(port: number): WorkerApi {
   return {
     health: () => workerRequest<WorkerHealth>(port, "GET", "/health"),
+    metrics: () => workerRequest<WorkerMetrics>(port, "GET", "/metrics"),
     boot: async () => {
       await workerRequest(port, "POST", "/boot");
     },
@@ -98,6 +101,23 @@ export function createWorkerApi(port: number): WorkerApi {
       );
       return result.lastId;
     },
+    localPublish: async (runId, count, done) => {
+      return await workerRequest<LocalPublishResult>(
+        port,
+        "POST",
+        "/local/publish",
+        { runId, count, done },
+      );
+    },
+    localStream: async (runId, since) => {
+      const result = await workerRequest<{ frames: StreamFrame[] }>(
+        port,
+        "POST",
+        "/local/stream",
+        { runId, since },
+      );
+      return result.frames;
+    },
     page: async (runId, afterId, count) => {
       return await workerRequest<WorkerEventPage>(port, "POST", "/page", {
         runId,
@@ -113,6 +133,12 @@ export function createWorkerApi(port: number): WorkerApi {
         { runId, since },
       );
       return result.frames;
+    },
+    sseUrl: (runId, since) => {
+      const url = new URL(`http://127.0.0.1:${String(port)}/sse`);
+      url.searchParams.set("runId", runId);
+      if (since !== undefined) url.searchParams.set("since", since);
+      return url.toString();
     },
     dropStream: async (runId) => {
       await workerRequest(port, "POST", "/dropStream", { runId });

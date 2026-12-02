@@ -1,15 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-
 import type OpenAI from "openai";
 import type { Kysely, Selectable } from "kysely";
-
 import type { Database, RunKind, RunStatus } from "~/db/schema.js";
-import { toJson } from "~/db/utils.js";
 import type { RunResumer, ResumableRow } from "~/runs/types.js";
 import {
   INTEGRATION_PG_URL,
   INTEGRATION_REDIS_URL,
 } from "~~/test/integration.setup";
+import { eventually, longAgo, sleep } from "~~/test/test-utils/async";
+import {
+  readRun as readRunRow,
+  seedRun as seedRunRow,
+} from "~~/test/test-utils/dbFixtures";
 import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
 import { libLog, libLogger } from "~~/test/test-utils/logger";
 import {
@@ -168,51 +170,25 @@ async function newRun(args: {
   conversationId?: number | null;
 }): Promise<void> {
   createdRunIds.add(args.id);
-  await owner.db
-    .insertInto("runs")
-    .values({
-      id: args.id,
-      kind: args.kind ?? "workflow",
-      query: "a query",
-      status: args.status ?? "running",
-      input: toJson(args.name === undefined ? null : { name: args.name }),
-      user_id: CONVERSATION_USER,
-      owner: args.owner ?? null,
-      claimed_at: args.claimedAt ?? null,
-      started_at: args.startedAt ?? new Date().toISOString(),
-      finished_at: args.finishedAt ?? null,
-      attempts: args.attempts ?? 0,
-      checkpoint: toJson(args.checkpoint ?? null),
-      conversation_id: args.conversationId ?? null,
-    })
-    .execute();
+  await seedRunRow(owner.db, {
+    id: args.id,
+    kind: args.kind ?? "workflow",
+    query: "a query",
+    status: args.status ?? "running",
+    input: args.name === undefined ? null : { name: args.name },
+    userId: CONVERSATION_USER,
+    owner: args.owner ?? null,
+    claimedAt: args.claimedAt ?? null,
+    startedAt: args.startedAt ?? new Date().toISOString(),
+    finishedAt: args.finishedAt ?? null,
+    attempts: args.attempts ?? 0,
+    checkpoint: args.checkpoint ?? null,
+    conversationId: args.conversationId ?? null,
+  });
 }
 
 async function readRun(id: string): Promise<Selectable<Database["runs"]>> {
-  return await owner.db
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", id)
-    .executeTakeFirstOrThrow();
-}
-
-/** A timestamp far enough in the past to count as a dead lease. */
-function longAgo(ms = 60_000): string {
-  return new Date(Date.now() - ms).toISOString();
-}
-
-/** Waits for a condition, failing with `message` instead of hanging. */
-async function eventually(
-  check: () => boolean | Promise<boolean>,
-  message: string,
-  timeoutMs = 15_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (await check()) return;
-    if (Date.now() > deadline) throw new Error(`Timed out: ${message}`);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
+  return await readRunRow(owner.db, id);
 }
 
 /**
@@ -525,7 +501,7 @@ describe("recovery sweeper adopting abandoned work", () => {
     });
 
     const stop = a.runs.recovery.startRunRecovery();
-    await new Promise((resolve) => setTimeout(resolve, 600));
+    await sleep(600);
     stop();
 
     expect(adoptions).toEqual([]);
@@ -625,7 +601,7 @@ describe("recovery sweeper adopting abandoned work", () => {
     });
 
     const stop = a.runs.recovery.startRunRecovery();
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await sleep(500);
     stop();
 
     expect((await readRun("grace-1")).status).toBe("running");
@@ -650,7 +626,7 @@ describe("recovery sweeper adopting abandoned work", () => {
     });
 
     const stop = a.runs.recovery.startRunRecovery();
-    await new Promise((resolve) => setTimeout(resolve, 400));
+    await sleep(400);
     stop();
 
     // No resumer means no reason to poll, so the row is untouched.
@@ -1010,7 +986,7 @@ describe("event replication through Redis", () => {
 
     // The init frame and the replayed event go out immediately; the done frame
     // closes the reader.
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await sleep(50);
     a.runs.registry.publish(handle, { type: "done" });
 
     const body = await bodyPromise;

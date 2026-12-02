@@ -1,18 +1,18 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
-
+import { aiClients, getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
 import { toVec } from "~/db/utils.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
-import { libLogger } from "~~/test/test-utils/logger";
+import { truncateAll } from "~~/test/test-utils/services";
 import {
   embeddingFake,
   embeddingVector,
   installEmbeddingFake,
-  offlineClient,
 } from "~~/test/test-utils/streamLlm";
-import type OpenAI from "openai";
+import { fetchRelevantChunks } from "../getRelevantChunks.js";
+import { saveUploadedScrappedFile } from "../saveUploadedScrapedFile.js";
+import { searchDbDocs, searchParams } from "../searchDbDocs.js";
+import { readToolDocument } from "../toolContent.js";
 
 /**
  * Retrieval models: vector search, document reading and ingestion.
@@ -26,51 +26,15 @@ import type OpenAI from "openai";
  * real, which is the whole point of the suite.
  */
 
-interface Models {
-  fetchRelevantChunks: typeof import("../getRelevantChunks.js").fetchRelevantChunks;
-  searchDbDocs: typeof import("../searchDbDocs.js").searchDbDocs;
-  readToolDocument: typeof import("../toolContent.js").readToolDocument;
-  saveUploadedScrappedFile: typeof import("../saveUploadedScrapedFile.js").saveUploadedScrappedFile;
-}
-
-interface Harness {
-  env: LoadedConfig;
-  db: Kysely<Database>;
-  models: Models;
-  embedding: ReturnType<typeof embeddingFake>;
-}
-
 const DIMENSIONS = 8;
 
-async function boot(): Promise<Harness> {
-  const embeddings: OpenAI = offlineClient();
-  const embedding = embeddingFake(DIMENSIONS);
-  installEmbeddingFake(embeddings, embedding);
-  const env = await loadConfig({
-    logger: libLogger,
-    dimensions: DIMENSIONS,
-    overrides: {
-      embeddingConfig: {
-        client: embeddings,
-        dimensions: DIMENSIONS,
-        matchingModel: "test-matching",
-        retrievalModel: "test-retrieval",
-      },
-    },
-  });
-  const models: Models = {
-    ...(await import("../getRelevantChunks.js")),
-    ...(await import("../searchDbDocs.js")),
-    ...(await import("../toolContent.js")),
-    ...(await import("../saveUploadedScrapedFile.js")),
-  };
-  return { env, db: env.mod.getDb(), models, embedding };
-}
+const models = {
+  fetchRelevantChunks,
+  searchDbDocs,
+  readToolDocument,
+  saveUploadedScrappedFile,
+};
 
-/**
- * A vector pointing along one axis, so cosine distance is exactly predictable:
- * the same axis is distance 0 and an orthogonal axis is distance 1.
- */
 function axis(index: number): number[] {
   return Array.from({ length: DIMENSIONS }, (_, position) =>
     position === index ? 1 : 0,
@@ -121,20 +85,18 @@ async function insertDocument(
   return document.id;
 }
 
-let harness: Harness;
-
-beforeAll(async () => {
-  harness = await boot();
-});
+let db: Kysely<Database>;
+let embedding: ReturnType<typeof embeddingFake>;
 
 beforeEach(async () => {
-  await harness.env.truncate();
-  harness.embedding.inputs.length = 0;
+  db = getDb();
+  await truncateAll(db, "sqlite");
+  embedding = embeddingFake(DIMENSIONS);
+  installEmbeddingFake(aiClients("embedding"), embedding);
 });
 
 describe("fetchRelevantChunks", () => {
   it("returns the nearest chunk first with a similarity score", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       title: "embeddings",
       chunks: [
@@ -157,7 +119,6 @@ describe("fetchRelevantChunks", () => {
   });
 
   it("excludes chunks below the similarity threshold", async () => {
-    const { db, models } = harness;
     await insertDocument(db, {
       chunks: [
         { index: 0, text: "identical", embedding: axis(0) },
@@ -171,7 +132,6 @@ describe("fetchRelevantChunks", () => {
   });
 
   it("skips chunks that were never embedded", async () => {
-    const { db, models } = harness;
     await insertDocument(db, {
       chunks: [
         { index: 0, text: "no vector", embedding: null },
@@ -186,7 +146,7 @@ describe("fetchRelevantChunks", () => {
 
   it("rejects a vector of the wrong width", async () => {
     await expect(
-      harness.models.fetchRelevantChunks([1, 0, 0], 10, 0, 0.1),
+      models.fetchRelevantChunks([1, 0, 0], 10, 0, 0.1),
     ).rejects.toThrow(
       "Expected a non-zero embedding containing 8 finite numbers",
     );
@@ -197,7 +157,7 @@ describe("fetchRelevantChunks", () => {
     vector[3] = Number.NaN;
 
     await expect(
-      harness.models.fetchRelevantChunks(vector, 10, 0, 0.1),
+      models.fetchRelevantChunks(vector, 10, 0, 0.1),
     ).rejects.toThrow(
       "Expected a non-zero embedding containing 8 finite numbers",
     );
@@ -205,26 +165,25 @@ describe("fetchRelevantChunks", () => {
 
   it("rejects an all-zero vector", async () => {
     await expect(
-      harness.models.fetchRelevantChunks(axis(99), 10, 0, 0.1),
+      models.fetchRelevantChunks(axis(99), 10, 0, 0.1),
     ).rejects.toThrow(
       "Expected a non-zero embedding containing 8 finite numbers",
     );
   });
 
   it("rejects a limit outside 1..100", async () => {
-    await expect(
-      harness.models.fetchRelevantChunks(axis(0), 0),
-    ).rejects.toThrow("Chunk limit must be an integer between 1 and 100");
-    await expect(
-      harness.models.fetchRelevantChunks(axis(0), 101),
-    ).rejects.toThrow("Chunk limit must be an integer between 1 and 100");
-    await expect(
-      harness.models.fetchRelevantChunks(axis(0), 1.5),
-    ).rejects.toThrow("Chunk limit must be an integer between 1 and 100");
+    await expect(models.fetchRelevantChunks(axis(0), 0)).rejects.toThrow(
+      "Chunk limit must be an integer between 1 and 100",
+    );
+    await expect(models.fetchRelevantChunks(axis(0), 101)).rejects.toThrow(
+      "Chunk limit must be an integer between 1 and 100",
+    );
+    await expect(models.fetchRelevantChunks(axis(0), 1.5)).rejects.toThrow(
+      "Chunk limit must be an integer between 1 and 100",
+    );
   });
 
   it("honours limit and offset", async () => {
-    const { db, models } = harness;
     await insertDocument(db, {
       chunks: [
         { index: 0, text: "first", embedding: axis(0) },
@@ -239,7 +198,6 @@ describe("fetchRelevantChunks", () => {
   });
 
   it("filters chunks by userId when provided and returns all users when omitted", async () => {
-    const { db, models } = harness;
     await insertDocument(db, {
       title: "alice doc",
       userId: "alice",
@@ -279,7 +237,6 @@ describe("fetchRelevantChunks", () => {
 
 describe("searchDbDocs", () => {
   it("embeds the query and returns the matching chunks", async () => {
-    const { db, models, embedding } = harness;
     // Store exactly the vector the fake will produce for the query, so the
     // cosine distance is 0 and the hit is not a rounding accident.
     const query = "the answer";
@@ -312,14 +269,13 @@ describe("searchDbDocs", () => {
   });
 
   it("reports a miss rather than an empty array", async () => {
-    const { db } = harness;
     // A hit needs a stored vector that matches the query embedding, so index
     // nothing and ask for a near-exact match.
     expect(
       await db.selectFrom("document_chunks").selectAll().execute(),
     ).toEqual([]);
 
-    const result = await harness.models.searchDbDocs({
+    const result = await models.searchDbDocs({
       query: "nothing indexed",
       limit: 5,
       offset: 0,
@@ -330,12 +286,12 @@ describe("searchDbDocs", () => {
       ok: false,
       reason: "No available chunks found",
     });
-    expect(typeof (result as { date: string }).date).toBe("string");
+    const date = (result as { date: string }).date;
+    expect(date).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/);
+    expect(new Date(date).toISOString()).toBe(date);
   });
 
   it("applies the default offset and similarity from the schema", async () => {
-    const { searchParams } = await import("../searchDbDocs.js");
-
     const parsed = searchParams.parse({ query: "q", limit: "3" });
 
     expect(parsed).toEqual({
@@ -347,7 +303,6 @@ describe("searchDbDocs", () => {
   });
 
   it("scopes searchDbDocs results when userId is provided", async () => {
-    const { db, models } = harness;
     const query = "tenant specific policy";
     const vec = embeddingVector(query, DIMENSIONS);
     await insertDocument(db, {
@@ -383,7 +338,6 @@ describe("searchDbDocs", () => {
 
 describe("readToolDocument", () => {
   it("returns the whole document when no chunk range is asked for", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       title: "a title",
       rawContent: "the body",
@@ -404,7 +358,6 @@ describe("readToolDocument", () => {
   });
 
   it("reports null nextChunkStart for a document without chunks", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, { rawContent: "no chunks" });
 
     const result = await models.readToolDocument("u-1", { documentId });
@@ -413,7 +366,6 @@ describe("readToolDocument", () => {
   });
 
   it("refuses a document owned by somebody else", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       userId: "u-2",
       rawContent: "secret",
@@ -424,12 +376,11 @@ describe("readToolDocument", () => {
 
   it("refuses a document that does not exist", async () => {
     expect(
-      await harness.models.readToolDocument("u-1", { documentId: 4_242 }),
+      await models.readToolDocument("u-1", { documentId: 4_242 }),
     ).toBeNull();
   });
 
   it("flags a body past the inline ceiling as truncated", async () => {
-    const { db, models } = harness;
     // The default ceiling is MAX_DOC_TOKENS(3000) * 4 chars * 2 = 24000 chars.
     const documentId = await insertDocument(db, {
       rawContent: "y".repeat(30_000),
@@ -445,7 +396,6 @@ describe("readToolDocument", () => {
   });
 
   it("honours a custom token ceiling", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       rawContent: "y".repeat(200),
     });
@@ -458,7 +408,6 @@ describe("readToolDocument", () => {
   });
 
   it("returns the requested chunk range", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       chunks: [
         { index: 0, text: "chunk zero", embedding: axis(0) },
@@ -487,7 +436,6 @@ describe("readToolDocument", () => {
   });
 
   it("reports no nextChunkStart once the last chunk was read", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       chunks: [{ index: 0, text: "only", embedding: axis(0) }],
     });
@@ -502,7 +450,6 @@ describe("readToolDocument", () => {
   });
 
   it("caps the chunks returned by one read", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       chunks: Array.from({ length: 15 }, (_, index) => ({
         index,
@@ -523,7 +470,6 @@ describe("readToolDocument", () => {
   });
 
   it("truncates a single oversized chunk", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, {
       chunks: [{ index: 0, text: "z".repeat(9_000), embedding: axis(0) }],
     });
@@ -544,7 +490,6 @@ describe("readToolDocument", () => {
   });
 
   it("requires chunkEnd when chunkStart is supplied", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, { rawContent: "body" });
 
     await expect(
@@ -553,7 +498,6 @@ describe("readToolDocument", () => {
   });
 
   it("truncates an over-long title to the 100-token ceiling", async () => {
-    const { db, models } = harness;
     const documentId = await insertDocument(db, { title: "t".repeat(500) });
 
     const result = await models.readToolDocument("u-1", { documentId });
@@ -564,8 +508,6 @@ describe("readToolDocument", () => {
 
 describe("saveUploadedScrappedFile", () => {
   it("ingests a plain text file as a document plus chunks", async () => {
-    const { db, models } = harness;
-
     const results = await models.saveUploadedScrappedFile(
       [{ name: "notes.md", data: "# Heading\n\nSome body text." }],
       "u-1",
@@ -588,7 +530,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("skips a duplicate body even under a different filename", async () => {
-    const { db, models } = harness;
     const body = "identical content";
 
     const first = await models.saveUploadedScrappedFile(
@@ -612,8 +553,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("reports an unsupported extension without touching the database", async () => {
-    const { db, models } = harness;
-
     const results = await models.saveUploadedScrappedFile(
       [{ name: "script.exe", data: "binary" }],
       "u-1",
@@ -626,8 +565,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("honours a custom extension list", async () => {
-    const { models } = harness;
-
     const results = await models.saveUploadedScrappedFile(
       [{ name: "data.csv", data: "a,b\n1,2" }],
       "u-1",
@@ -638,8 +575,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("keeps going when one file fails", async () => {
-    const { models } = harness;
-
     const results = await models.saveUploadedScrappedFile(
       [
         // A formatter that throws makes this file fail on its own.
@@ -665,8 +600,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("accepts a Buffer source and an omitted user id", async () => {
-    const { db, models } = harness;
-
     const results = await models.saveUploadedScrappedFile(
       [{ name: "buffer.txt", data: Buffer.from("from a buffer", "utf-8") }],
       undefined,
@@ -681,8 +614,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("accepts a Uint8Array source", async () => {
-    const { models } = harness;
-
     const results = await models.saveUploadedScrappedFile(
       [
         {
@@ -697,7 +628,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("reads files out of a FormData upload", async () => {
-    const { models } = harness;
     const form = new FormData();
     form.append("file", new Blob(["from a form"]), "form.txt");
 
@@ -707,7 +637,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("ignores string entries in a FormData", async () => {
-    const { models } = harness;
     const form = new FormData();
     form.append("caption", "a plain field");
     form.append("file", new Blob(["real file"]), "real.txt");
@@ -718,8 +647,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("applies a custom batched insert size", async () => {
-    const { db, models } = harness;
-
     const results = await models.saveUploadedScrappedFile(
       [{ name: "batched.md", data: "x".repeat(50_000) }],
       "u-1",
@@ -732,8 +659,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("stores the embedding for every chunk", async () => {
-    const { db, models } = harness;
-
     await models.saveUploadedScrappedFile(
       [{ name: "embedded.md", data: "some text to embed" }],
       "u-1",
@@ -746,8 +671,6 @@ describe("saveUploadedScrappedFile", () => {
   });
 
   it("records chunk metadata from the prepare formatter", async () => {
-    const { db, models } = harness;
-
     await models.saveUploadedScrappedFile(
       [{ name: "formatted.md", data: "raw body" }],
       "u-1",

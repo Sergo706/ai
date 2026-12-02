@@ -1,3 +1,4 @@
+import exceljs from "exceljs";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -86,7 +87,6 @@ describe("generateStyledSpreadsheet", () => {
       },
     });
 
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     await workbook.xlsx.load(result.buffer as never);
     const sheet = workbook.worksheets[0];
@@ -105,7 +105,6 @@ describe("generateStyledSpreadsheet", () => {
 
   it("applies the default borders to data rows only", async () => {
     const result = await generateStyledSpreadsheet(ROWS);
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     await workbook.xlsx.load(result.buffer as never);
     const sheet = workbook.worksheets[0];
@@ -118,7 +117,6 @@ describe("generateStyledSpreadsheet", () => {
     const result = await generateStyledSpreadsheet(ROWS, {
       headerStyle: { border: { left: { style: "double" } } },
     });
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     await workbook.xlsx.load(result.buffer as never);
     const sheet = workbook.worksheets[0];
@@ -136,7 +134,6 @@ describe("generateStyledSpreadsheet", () => {
     const result = await generateStyledSpreadsheet(ROWS, {
       defaultColumnWidth: 40,
     });
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     await workbook.xlsx.load(result.buffer as never);
     const sheet = workbook.worksheets[0];
@@ -159,7 +156,6 @@ describe("readXlsxToMarkdown", () => {
   });
 
   it("prefixes each sheet with its name when there are several", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const first = workbook.addWorksheet("People");
     first.addRow(["NAME", "ROLE"]);
@@ -189,7 +185,6 @@ describe("readXlsxToMarkdown", () => {
   });
 
   it("skips a sheet with no rows", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     workbook.addWorksheet("Empty");
     const filled = workbook.addWorksheet("Filled");
@@ -204,14 +199,12 @@ describe("readXlsxToMarkdown", () => {
   });
 
   it("returns an empty string for a workbook with no sheets at all", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
     expect(await readXlsxToMarkdown(buffer)).toBe("");
   });
 
   it("escapes pipes and newlines so a cell cannot break the table", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const sheet = workbook.addWorksheet("S");
     sheet.addRow(["HEADER"]);
@@ -224,7 +217,6 @@ describe("readXlsxToMarkdown", () => {
   });
 
   it("renders a date cell as an ISO string", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const sheet = workbook.addWorksheet("S");
     sheet.addRow(["WHEN"]);
@@ -237,7 +229,6 @@ describe("readXlsxToMarkdown", () => {
   });
 
   it("renders a rich-text cell through its plain text", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const sheet = workbook.addWorksheet("S");
     sheet.addRow(["VALUE"]);
@@ -250,7 +241,6 @@ describe("readXlsxToMarkdown", () => {
   });
 
   it("JSON-stringifies a cell that has no plain text form", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const sheet = workbook.addWorksheet("S");
     sheet.addRow(["VALUE"]);
@@ -266,7 +256,6 @@ describe("readXlsxToMarkdown", () => {
     // `exceljs` does not materialise a trailing cell assigned `null`, so the
     // row really is one column wide. Rendering it verbatim is the honest
     // choice: inventing a trailing pipe would claim data that is not there.
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const sheet = workbook.addWorksheet("S");
     sheet.addRow(["A", "B"]);
@@ -279,7 +268,6 @@ describe("readXlsxToMarkdown", () => {
   });
 
   it("renders an empty-string cell as a blank column", async () => {
-    const { default: exceljs } = await import("exceljs");
     const workbook = new exceljs.Workbook();
     const sheet = workbook.addWorksheet("S");
     sheet.addRow(["A", "B"]);

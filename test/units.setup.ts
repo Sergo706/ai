@@ -1,45 +1,24 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-
-import OpenAI from "openai";
 import { afterAll, beforeEach } from "vitest";
-
+import { configuration, getDb } from "../src/config/config";
 import { libLogger, resetLibLogger } from "./test-utils/logger";
+import { offlineClient } from "./test-utils/streamLlm";
 
 process.env.NODE_ENV = "test";
 
-/**
- * Several modules read `getConfiguration()` at import time — `models/runLease.ts`
- * derives its lease constants from it, for example — so a configuration has to
- * exist before the first test file imports anything. Doing it here rather than
- * in each suite keeps the setup honest: the unit project runs against a real
- * SQLite database with the real migrations, not a stub.
- *
- * The logger is a spy (`libLog`) because production code reads its logger from
- * the configuration rather than from a call argument, so assertions need the
- * *config* to carry one.
- *
- * Tests that need a *different* backend call `loadConfig()` from
- * `test/test-utils/config.ts`, which drops the module registry first and
- * therefore gets its own isolated instance.
- */
 const tempDir = mkdtempSync(join(tmpdir(), "ai-units-"));
-
-const { configuration, getDb } = await import("../src/config/config");
-
-const offline = () =>
-  new OpenAI({ apiKey: "test-key", baseURL: "http://127.0.0.1:1/v1" });
 
 await configuration({
   db: join(tempDir, "units.db"),
   redis: "memory",
-  openAiConfig: offline(),
+  openAiConfig: offlineClient(),
   embeddingConfig: {
-    client: offline(),
+    client: offlineClient(),
     dimensions: 8,
-    matchingModel: "test-embedding",
-    retrievalModel: "test-embedding",
+    matchingModel: "test-matching",
+    retrievalModel: "test-retrieval",
   },
   logger: libLogger,
 });

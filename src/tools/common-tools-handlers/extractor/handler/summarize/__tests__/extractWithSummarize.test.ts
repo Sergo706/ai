@@ -3,6 +3,7 @@ import {
   AssetLikeHtmlFetchError,
   type ExtractedLinkContent,
 } from "@steipete/summarize-core/content";
+import { sleep } from "~~/test/test-utils/async";
 import { loadConfig } from "~~/test/test-utils/config";
 
 /**
@@ -380,7 +381,7 @@ describe("extractWithSummarize — deadline", () => {
     // The extraction keeps running after we stop waiting. If its later
     // rejection were unhandled it would take the worker down.
     rejectLate(new Error("late failure"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await sleep(0);
   });
 
   it("still translates a binary payload when a deadline is set", async () => {
@@ -667,7 +668,7 @@ describe("extractWithSummarize — cancellation (AbortSignal)", () => {
 
     // Late rejection from the abandoned fetch must not surface as unhandled.
     rejectLate(new Error("late failure"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await sleep(0);
   });
 
   it("rethrows RequestAbortedError from extractManyWithSummarize instead of returning per-URL failures", async () => {

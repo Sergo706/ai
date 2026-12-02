@@ -132,6 +132,7 @@ export function publish(run: RunHandle, event: StoredEvent): void {
     const excess = run.events.length - maxEvents;
     run.events.splice(0, excess);
     run.eventIds.splice(0, excess);
+    run.trimmed = (run.trimmed ?? 0) + excess;
   }
   enqueueAppend(run.id, id, event);
   for (const send of run.subscribers) {

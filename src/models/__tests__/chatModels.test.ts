@@ -1,13 +1,24 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
-
+import { getDb } from "~/config/config.js";
 import { fromJson, toJson, toVec } from "~/db/utils.js";
 import type { Database } from "~/db/schema.js";
 import { TraceCollector } from "~/chat/traceCollector.js";
 import { historyToMessages } from "~/chat/compactChat.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
-import { libLog, libLogger } from "~~/test/test-utils/logger";
+import { truncateAll } from "~~/test/test-utils/services";
+import { insertConversation } from "~~/test/test-utils/dbFixtures";
+import { libLog } from "~~/test/test-utils/logger";
+import { getConversations } from "../getConversations.js";
+import { getMessages } from "../getMessages.js";
+import { loadConversationHistory } from "../loadConversationHistory.js";
+import { persistChatRun } from "../persistChatRun.js";
+import { createRun, getRunById } from "../runs.js";
+import { saveConversationCompaction } from "../saveConversationCompaction.js";
+import {
+  saveAssistantMessage,
+  saveCachedExchange,
+  saveUserMessage,
+} from "../saveMessages.js";
 
 /**
  * The conversation-shaped models against a real database.
@@ -19,60 +30,18 @@ import { libLog, libLogger } from "~~/test/test-utils/logger";
  * on one dialect and as a parsed value on the other.
  */
 
-interface Models {
-  getConversations: typeof import("../getConversations.js").getConversations;
-  getMessages: typeof import("../getMessages.js").getMessages;
-  loadConversationHistory: typeof import("../loadConversationHistory.js").loadConversationHistory;
-  saveUserMessage: typeof import("../saveMessages.js").saveUserMessage;
-  saveCachedExchange: typeof import("../saveMessages.js").saveCachedExchange;
-  saveAssistantMessage: typeof import("../saveMessages.js").saveAssistantMessage;
-  saveConversationCompaction: typeof import("../saveConversationCompaction.js").saveConversationCompaction;
-}
+const models = {
+  getConversations,
+  getMessages,
+  loadConversationHistory,
+  saveUserMessage,
+  saveCachedExchange,
+  saveAssistantMessage,
+  saveConversationCompaction,
+};
 
-interface Harness {
-  env: LoadedConfig;
-  db: Kysely<Database>;
-  models: Models;
-}
-
-const DIMENSIONS = 8;
-
-/** The messages suite reads `getConfiguration()` at import, so import lazily. */
-async function boot(): Promise<Harness> {
-  const env = await loadConfig({ logger: libLogger, dimensions: DIMENSIONS });
-  const models: Models = {
-    ...(await import("../getConversations.js")),
-    ...(await import("../getMessages.js")),
-    ...(await import("../loadConversationHistory.js")),
-    ...(await import("../saveMessages.js")),
-    ...(await import("../saveConversationCompaction.js")),
-  };
-  return { env, db: env.mod.getDb(), models };
-}
-
-/** An ISO-8601 instant, which is the only shape the models promise. */
 function expectIsoDate(value: string): void {
   expect(new Date(value).toISOString()).toBe(value);
-}
-
-async function insertConversation(
-  db: Kysely<Database>,
-  args: {
-    userId?: string;
-    title?: string | null;
-    updatedAt?: string;
-  } = {},
-): Promise<number> {
-  const row = await db
-    .insertInto("conversations")
-    .values({
-      user_id: args.userId ?? "u-1",
-      title: args.title ?? "a conversation",
-      ...(args.updatedAt === undefined ? {} : { updated_at: args.updatedAt }),
-    })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  return row.id;
 }
 
 async function insertMessage(
@@ -106,19 +75,15 @@ async function insertMessage(
   return row.id;
 }
 
-let harness: Harness;
-
-beforeAll(async () => {
-  harness = await boot();
-});
+let db: Kysely<Database>;
 
 beforeEach(async () => {
-  await harness.env.truncate();
+  db = getDb();
+  await truncateAll(db, "sqlite");
 });
 
 describe("getConversations", () => {
   it("returns the caller's conversations newest first", async () => {
-    const { db, models } = harness;
     await insertConversation(db, {
       userId: "u-1",
       title: "older",
@@ -147,7 +112,6 @@ describe("getConversations", () => {
   });
 
   it("never leaks another user's conversations", async () => {
-    const { db, models } = harness;
     await insertConversation(db, { userId: "u-1", title: "mine" });
     await insertConversation(db, { userId: "u-2", title: "theirs" });
 
@@ -157,7 +121,6 @@ describe("getConversations", () => {
   });
 
   it("applies limit and offset to the ordered page", async () => {
-    const { db, models } = harness;
     for (const [index, title] of ["a", "b", "c", "d"].entries()) {
       await insertConversation(db, {
         userId: "u-1",
@@ -173,14 +136,13 @@ describe("getConversations", () => {
   });
 
   it("returns an empty page rather than throwing for an unknown user", async () => {
-    const result = await harness.models.getConversations("nobody");
+    const result = await models.getConversations("nobody");
 
     expect(result).toEqual({ ok: true, date: result.date, data: [] });
     expectIsoDate(result.date);
   });
 
   it("aliases the timestamp columns to camelCase", async () => {
-    const { db, models } = harness;
     await insertConversation(db, {
       userId: "u-1",
       title: "aliased",
@@ -201,7 +163,6 @@ describe("getConversations", () => {
 
 describe("getMessages", () => {
   it("returns the conversation's messages oldest first", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     await insertMessage(db, {
       conversationId,
@@ -224,7 +185,6 @@ describe("getMessages", () => {
   });
 
   it("refuses a conversation owned by somebody else", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db, { userId: "u-2" });
 
     const result = await models.getMessages("u-1", conversationId);
@@ -237,14 +197,13 @@ describe("getMessages", () => {
   });
 
   it("reports a missing conversation the same way as a foreign one", async () => {
-    const result = await harness.models.getMessages("u-1", 9_999);
+    const result = await models.getMessages("u-1", 9_999);
 
     expect(result.ok).toBe(false);
     expect(result).toMatchObject({ reason: "Conversation not found" });
   });
 
   it("round-trips the trace and tools columns", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     const trace = {
       rounds: [{ index: 0, tools: ["search"] }],
@@ -270,7 +229,6 @@ describe("getMessages", () => {
 
 describe("loadConversationHistory", () => {
   it("creates a conversation and truncates the title to 50 characters", async () => {
-    const { db, models } = harness;
     const long = "x".repeat(80);
 
     const result = await models.loadConversationHistory("u-1", undefined, long);
@@ -286,8 +244,6 @@ describe("loadConversationHistory", () => {
   });
 
   it("trims the title before appending the ellipsis", async () => {
-    const { db, models } = harness;
-
     await models.loadConversationHistory("u-1", undefined, "   padded   ");
 
     const created = await db
@@ -298,7 +254,6 @@ describe("loadConversationHistory", () => {
   });
 
   it("replays the stored turns and the compaction state", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     await db
       .updateTable("conversations")
@@ -343,7 +298,6 @@ describe("loadConversationHistory", () => {
   });
 
   it("reports a null compaction for a conversation that was never compacted", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
 
     const result = await models.loadConversationHistory(
@@ -358,7 +312,6 @@ describe("loadConversationHistory", () => {
   });
 
   it("drops roles that are neither user nor assistant", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     await insertMessage(db, {
       conversationId,
@@ -388,7 +341,6 @@ describe("loadConversationHistory", () => {
   });
 
   it("parses stored trace JSON so historyToMessages expands recorded tool steps on sqlite", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     const trace = {
       steps: [
@@ -448,7 +400,6 @@ describe("loadConversationHistory", () => {
   });
 
   it("refuses a conversation owned by somebody else", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db, { userId: "u-2" });
 
     const result = await models.loadConversationHistory(
@@ -466,7 +417,6 @@ describe("loadConversationHistory", () => {
 
 describe("saveMessages", () => {
   it("stores a user message with its embedding", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     const embedding = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
 
@@ -483,7 +433,6 @@ describe("saveMessages", () => {
   });
 
   it("rejects an embedding of the wrong width", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
 
     await expect(
@@ -492,7 +441,6 @@ describe("saveMessages", () => {
   });
 
   it("stores a cached exchange as a user and an assistant row", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
 
     await models.saveCachedExchange(
@@ -517,7 +465,6 @@ describe("saveMessages", () => {
   });
 
   it("returns the new id and round-trips tools and trace", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     const trace = { rounds: [{ index: 0 }] };
 
@@ -540,8 +487,6 @@ describe("saveMessages", () => {
   });
 
   it("swallows a write failure and logs it", async () => {
-    const { models } = harness;
-
     // A foreign key that points nowhere is a real write failure, not a stub.
     const saved = await models.saveAssistantMessage({
       conversationId: 12_345,
@@ -560,7 +505,6 @@ describe("saveMessages", () => {
 
 describe("saveConversationCompaction", () => {
   it("writes the summary and the watermark", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
 
     const saved = await models.saveConversationCompaction(conversationId, {
@@ -583,7 +527,6 @@ describe("saveConversationCompaction", () => {
   });
 
   it("does not touch the row when nothing changed", async () => {
-    const { db, models } = harness;
     const conversationId = await insertConversation(db);
     const before = await db
       .selectFrom("conversations")
@@ -608,7 +551,7 @@ describe("saveConversationCompaction", () => {
   });
 
   it("returns false when the conversation does not exist", async () => {
-    const saved = await harness.models.saveConversationCompaction(4_242, {
+    const saved = await models.saveConversationCompaction(4_242, {
       changed: true,
       summary: "ghost",
       throughMessageId: 1,
@@ -620,9 +563,6 @@ describe("saveConversationCompaction", () => {
 
 describe("persistChatRun", () => {
   it("writes the assistant message and finishes the run", async () => {
-    const { db } = harness;
-    const { persistChatRun } = await import("../persistChatRun.js");
-    const { createRun, getRunById } = await import("../runs.js");
     const conversationId = await insertConversation(db);
     await createRun({
       id: "run-1",
@@ -671,10 +611,6 @@ describe("persistChatRun", () => {
   });
 
   it("skips the message but still closes the run when nothing was produced", async () => {
-    const { env } = harness;
-    const db = env.mod.getDb();
-    const { persistChatRun } = await import("../persistChatRun.js");
-    const { createRun, getRunById } = await import("../runs.js");
     const conversationId = await insertConversation(db);
     await createRun({
       id: "run-2",
@@ -701,10 +637,6 @@ describe("persistChatRun", () => {
   });
 
   it("records the error text on a failed run", async () => {
-    const { env } = harness;
-    const db = env.mod.getDb();
-    const { persistChatRun } = await import("../persistChatRun.js");
-    const { createRun, getRunById } = await import("../runs.js");
     const conversationId = await insertConversation(db);
     await createRun({
       id: "run-3",

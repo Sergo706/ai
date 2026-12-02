@@ -1,87 +1,68 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
+import { beforeEach, describe, expect, it } from "vitest";
+import type { Kysely } from "kysely";
+import { PDFDocument, StandardFonts } from "pdf-lib";
+import { getDb } from "~/config/config.js";
+import type { Database } from "~/db/schema.js";
+import { parseFiles } from "../attachments.js";
+import { makeCompactionHandler } from "../compaction.js";
+import { resolveConversation } from "../conversation.js";
+import { createEventSink } from "../eventSink.js";
+import { createRequestAbort } from "../requestAbort.js";
 import { loadConfig } from "~~/test/test-utils/config";
-import { libLog, libLogger } from "~~/test/test-utils/logger";
+import { truncateAll } from "~~/test/test-utils/services";
+import {
+  insertConversation as insertConvRow,
+  insertMessage,
+  type InsertConversationOverrides,
+} from "~~/test/test-utils/dbFixtures";
+import { libLog, libLogger, resetLibLogger } from "~~/test/test-utils/logger";
 
 /**
- * The chat scaffolding: compaction watermark persistence, the event sink, the
- * disconnect guard, conversation resolution and attachment parsing.
+ * Covers the chat-layer helper modules:
  *
- * Everything here runs for real — the compaction writer and conversation loader
- * hit the real sqlite database the units project configures, and the PDF reader
- * parses a PDF this test builds. Only the two document readers that need a
- * fixture format this suite cannot synthesise (xlsx) are stubbed, and even then
- * the stub replaces the *parse*, not the tool logic.
+ *   - `makeCompactionHandler` (persists watermark, skips unchanged / missing
+ *     rows, preserves prior summary on no-op, logs and swallows DB failures
+ *     with bounded retries).
+ *   - `createEventSink` (buffers before attach, streams live once attached,
+ *     never double-replays, drops after detach).
+ *   - `createRequestAbort` (aborts on disconnect, ignores close after finish,
+ *     deduplicates disconnects, wires custom abort signals).
+ *   - `resolveConversation` (loads history & compaction watermark, creates
+ *     new conversations, verifies user ownership, handles invalid IDs).
+ *   - `parseFiles` (images, text, CSV, PDF extraction, limits, errors).
  */
 
-type ChatModule = typeof import("../conversation.js");
-type CompactionModule = typeof import("../compaction.js");
+let db: Kysely<Database>;
 
-interface Harness {
-  resolveConversation: ChatModule["resolveConversation"];
-  makeCompactionHandler: CompactionModule["makeCompactionHandler"];
-  db: ReturnType<typeof import("../../config/config.js").getDb>;
-  cleanup: () => Promise<void>;
-}
+const insertConversation = (
+  targetDb: Kysely<Database>,
+  overrides: InsertConversationOverrides = {},
+): Promise<number> =>
+  insertConvRow(targetDb, {
+    userId: "user-1",
+    title: "A conversation",
+    ...overrides,
+  });
 
 /**
- * These modules read the database and the logger from the process-wide
- * configuration, so they have to be imported after it exists.
+ * Isolated environment for tests that intentionally destroy the DB handle to
+ * verify compaction error logging and retries without affecting other tests.
  */
-async function boot(): Promise<Harness> {
-  // `libLogger` is the shared spy instance, so the assertions below can read the
-  // log lines production actually emitted.
+async function bootIsolatedCompaction() {
   const env = await loadConfig({ logger: libLogger });
-  const conversation = await import("../conversation.js");
-  const compaction = await import("../compaction.js");
-
+  const { makeCompactionHandler: isolatedMakeCompactionHandler } =
+    await import("../compaction.js");
   return {
-    resolveConversation: conversation.resolveConversation,
-    makeCompactionHandler: compaction.makeCompactionHandler,
     db: env.mod.getDb(),
+    makeCompactionHandler: isolatedMakeCompactionHandler,
     cleanup: env.cleanup,
   };
 }
 
-/** Inserts a conversation and returns its id. */
-async function insertConversation(
-  db: Harness["db"],
-  overrides: {
-    userId?: string;
-    title?: string | null;
-    summary?: string | null;
-    throughMessageId?: number | null;
-  } = {},
-): Promise<number> {
-  const row = await db
-    .insertInto("conversations")
-    .values({
-      user_id: overrides.userId ?? "user-1",
-      title: overrides.title ?? "A conversation",
-      compacted_summary: overrides.summary ?? null,
-      compacted_through_message_id: overrides.throughMessageId ?? null,
-    })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  return row.id;
-}
-
-async function insertMessage(
-  db: Harness["db"],
-  conversationId: number,
-  role: string,
-  content: string,
-): Promise<number> {
-  const row = await db
-    .insertInto("messages")
-    .values({ conversation_id: conversationId, role, content })
-    .returning("id")
-    .executeTakeFirstOrThrow();
-  return row.id;
-}
-
-beforeEach(() => {
-  vi.clearAllMocks();
+beforeEach(async () => {
+  resetLibLogger();
+  db = getDb();
+  await truncateAll(db, "sqlite");
 });
 
 describe("makeCompactionHandler", () => {
@@ -92,120 +73,113 @@ describe("makeCompactionHandler", () => {
   };
 
   it("persists the watermark into the conversation row", async () => {
-    const env = await boot();
-    try {
-      const convId = await insertConversation(env.db);
+    const convId = await insertConversation(db);
 
-      await env.makeCompactionHandler(convId)(update);
+    await makeCompactionHandler(convId)(update);
 
-      const row = await env.db
-        .selectFrom("conversations")
-        .select(["compacted_summary", "compacted_through_message_id"])
-        .where("id", "=", convId)
-        .executeTakeFirstOrThrow();
+    const row = await db
+      .selectFrom("conversations")
+      .select(["compacted_summary", "compacted_through_message_id"])
+      .where("id", "=", convId)
+      .executeTakeFirstOrThrow();
 
-      expect(row.compacted_summary).toBe("rolled up");
-      expect(row.compacted_through_message_id).toBe(4);
-    } finally {
-      await env.cleanup();
-    }
+    expect(row.compacted_summary).toBe("rolled up");
+    expect(row.compacted_through_message_id).toBe(4);
   });
 
   it("logs the persisted watermark", async () => {
-    const env = await boot();
-    try {
-      const convId = await insertConversation(env.db);
+    const convId = await insertConversation(db);
 
-      await env.makeCompactionHandler(convId)(update);
+    await makeCompactionHandler(convId)(update);
 
-      expect(libLog.info).toHaveBeenCalledWith(
-        { convId, throughMessageId: 4, saved: true },
-        "Conversation compacted",
-      );
-    } finally {
-      await env.cleanup();
-    }
+    expect(libLog.info).toHaveBeenCalledWith(
+      { convId, throughMessageId: 4, saved: true },
+      "Conversation compacted",
+    );
   });
 
   it("logs the not-persisted case without throwing", async () => {
-    const env = await boot();
-    try {
-      // A conversation id that does not exist updates no rows, which is
-      // `saved: false` rather than an error.
-      await env.makeCompactionHandler(999_999)(update);
+    // A conversation id that does not exist updates no rows, which is
+    // `saved: false` rather than an error.
+    await makeCompactionHandler(999_999)(update);
 
-      expect(libLog.info).toHaveBeenCalledWith(
-        { convId: 999_999, throughMessageId: 4, saved: false },
-        "Compaction computed but watermark not persisted",
-      );
-      expect(libLog.error).not.toHaveBeenCalled();
-    } finally {
-      await env.cleanup();
-    }
+    expect(libLog.info).toHaveBeenCalledWith(
+      { convId: 999_999, throughMessageId: 4, saved: false },
+      "Compaction computed but watermark not persisted",
+    );
+    expect(libLog.error).not.toHaveBeenCalled();
   });
 
   it("skips the write entirely when nothing changed", async () => {
-    const env = await boot();
+    const convId = await insertConversation(db, { summary: "old" });
+
+    await makeCompactionHandler(convId)({
+      summary: "ignored",
+      throughMessageId: 9,
+      changed: false,
+    });
+
+    const row = await db
+      .selectFrom("conversations")
+      .select("compacted_summary")
+      .where("id", "=", convId)
+      .executeTakeFirstOrThrow();
+
+    expect(row.compacted_summary).toBe("old");
+    expect(libLog.info).toHaveBeenCalledWith(
+      expect.objectContaining({ saved: true }) as unknown,
+      "Conversation compacted",
+    );
+  });
+
+  it("does not fail the turn when the database is gone", async () => {
+    const env = await bootIsolatedCompaction();
     try {
-      const convId = await insertConversation(env.db, { summary: "old" });
+      // Destroying the handle first makes every write reject, which is the same
+      // shape as a dropped connection mid-request.
+      await env.db.destroy();
 
-      await env.makeCompactionHandler(convId)({
-        summary: "ignored",
-        throughMessageId: 9,
-        changed: false,
-      });
-
-      const row = await env.db
-        .selectFrom("conversations")
-        .select("compacted_summary")
-        .where("id", "=", convId)
-        .executeTakeFirstOrThrow();
-
-      expect(row.compacted_summary).toBe("old");
-      expect(libLog.info).toHaveBeenCalledWith(
-        expect.objectContaining({ saved: true }) as unknown,
-        "Conversation compacted",
-      );
+      await expect(
+        env.makeCompactionHandler(1)(update),
+      ).resolves.toBeUndefined();
+      expect(libLog.error).toHaveBeenCalledTimes(1);
     } finally {
       await env.cleanup();
     }
   });
 
-  it("does not fail the turn when the database is gone", async () => {
-    const env = await boot();
-    // Destroying the handle first makes every write reject, which is the same
-    // shape as a dropped connection mid-request.
-    await env.db.destroy();
-
-    await expect(env.makeCompactionHandler(1)(update)).resolves.toBeUndefined();
-    expect(libLog.error).toHaveBeenCalledTimes(1);
-  });
-
   it("retries once before giving up", async () => {
-    const env = await boot();
-    await env.db.destroy();
+    const env = await bootIsolatedCompaction();
+    try {
+      await env.db.destroy();
 
-    await env.makeCompactionHandler(1, { attempts: 2 })(update);
+      await env.makeCompactionHandler(1, { attempts: 2 })(update);
 
-    // One warning on the first failure, one error on the last.
-    expect(libLog.warn).toHaveBeenCalledTimes(1);
-    expect(libLog.error).toHaveBeenCalledTimes(1);
+      // One warning on the first failure, one error on the last.
+      expect(libLog.warn).toHaveBeenCalledTimes(1);
+      expect(libLog.error).toHaveBeenCalledTimes(1);
+    } finally {
+      await env.cleanup();
+    }
   });
 
   it("honours a single attempt", async () => {
-    const env = await boot();
-    await env.db.destroy();
+    const env = await bootIsolatedCompaction();
+    try {
+      await env.db.destroy();
 
-    await env.makeCompactionHandler(1, { attempts: 1 })(update);
+      await env.makeCompactionHandler(1, { attempts: 1 })(update);
 
-    expect(libLog.warn).not.toHaveBeenCalled();
-    expect(libLog.error).toHaveBeenCalledTimes(1);
+      expect(libLog.warn).not.toHaveBeenCalled();
+      expect(libLog.error).toHaveBeenCalledTimes(1);
+    } finally {
+      await env.cleanup();
+    }
   });
 });
 
 describe("createEventSink", () => {
   it("queues events until a consumer attaches", async () => {
-    const { createEventSink } = await import("../eventSink.js");
     const sink = createEventSink();
     const seen: unknown[] = [];
 
@@ -220,7 +194,6 @@ describe("createEventSink", () => {
   });
 
   it("delivers live once attached", async () => {
-    const { createEventSink } = await import("../eventSink.js");
     const sink = createEventSink();
     const seen: unknown[] = [];
     sink.attach((event) => seen.push(event));
@@ -231,7 +204,6 @@ describe("createEventSink", () => {
   });
 
   it("does not replay the queue twice when reattached", async () => {
-    const { createEventSink } = await import("../eventSink.js");
     const sink = createEventSink();
     sink.push({ type: "chunk", text: "a" } as never);
 
@@ -245,7 +217,6 @@ describe("createEventSink", () => {
   });
 
   it("drops events pushed after detach instead of buffering them", async () => {
-    const { createEventSink } = await import("../eventSink.js");
     const sink = createEventSink();
     const seen: unknown[] = [];
     sink.attach((event) => seen.push(event));
@@ -258,7 +229,6 @@ describe("createEventSink", () => {
   it("does not deliver a queued event after it was detached", async () => {
     // A sink detached before anyone attached must stay silent, otherwise a
     // cancelled request would still stream into the response.
-    const { createEventSink } = await import("../eventSink.js");
     const sink = createEventSink();
     sink.push({ type: "chunk", text: "a" } as never);
     sink.detach();
@@ -269,7 +239,6 @@ describe("createEventSink", () => {
   });
 
   it("routes a queued event to the most recent consumer after a reattach", async () => {
-    const { createEventSink } = await import("../eventSink.js");
     const sink = createEventSink();
     const first: unknown[] = [];
     sink.attach((event) => first.push(event));
@@ -285,249 +254,184 @@ describe("createEventSink", () => {
 
 describe("createRequestAbort", () => {
   it("aborts the signal when the client disconnects", async () => {
-    const env = await boot();
-    try {
-      const { createRequestAbort } = await import("../requestAbort.js");
-      let disconnect: (() => void) | undefined;
+    let disconnect: (() => void) | undefined;
 
-      const abort = createRequestAbort({
-        meta: { convId: 3 },
-        onDisconnect: (cancel) => {
-          disconnect = cancel;
-        },
-      });
+    const abort = createRequestAbort({
+      meta: { convId: 3 },
+      onDisconnect: (cancel) => {
+        disconnect = cancel;
+      },
+    });
 
-      expect(abort.signal.aborted).toBe(false);
-      disconnect?.();
+    expect(abort.signal.aborted).toBe(false);
+    disconnect?.();
 
-      expect(abort.signal.aborted).toBe(true);
-      expect(libLog.warn).toHaveBeenCalledWith(
-        { convId: 3 },
-        "Client disconnected during stream",
-      );
-    } finally {
-      await env.cleanup();
-    }
+    expect(abort.signal.aborted).toBe(true);
+    expect(libLog.warn).toHaveBeenCalledWith(
+      { convId: 3 },
+      "Client disconnected during stream",
+    );
   });
 
   it("does not abort or warn after the request already finished", async () => {
-    const env = await boot();
-    try {
-      const { createRequestAbort } = await import("../requestAbort.js");
-      let disconnect: (() => void) | undefined;
+    let disconnect: (() => void) | undefined;
 
-      const abort = createRequestAbort({
-        meta: { convId: 3 },
-        onDisconnect: (cancel) => {
-          disconnect = cancel;
-        },
-      });
+    const abort = createRequestAbort({
+      meta: { convId: 3 },
+      onDisconnect: (cancel) => {
+        disconnect = cancel;
+      },
+    });
 
-      abort.markFinished();
-      disconnect?.();
+    abort.markFinished();
+    disconnect?.();
 
-      // A normal close fires after the response completes; treating that as a
-      // disconnect would abort a run that actually succeeded.
-      expect(abort.signal.aborted).toBe(false);
-      expect(libLog.warn).not.toHaveBeenCalled();
-    } finally {
-      await env.cleanup();
-    }
+    // A normal close fires after the response completes; treating that as a
+    // disconnect would abort a run that actually succeeded.
+    expect(abort.signal.aborted).toBe(false);
+    expect(libLog.warn).not.toHaveBeenCalled();
   });
 
   it("aborts on repeated disconnects without warning twice", async () => {
-    const env = await boot();
-    try {
-      const { createRequestAbort } = await import("../requestAbort.js");
-      let disconnect: (() => void) | undefined;
+    let disconnect: (() => void) | undefined;
 
-      const abort = createRequestAbort({
-        meta: { convId: 3 },
-        onDisconnect: (cancel) => {
-          disconnect = cancel;
-        },
-      });
+    const abort = createRequestAbort({
+      meta: { convId: 3 },
+      onDisconnect: (cancel) => {
+        disconnect = cancel;
+      },
+    });
 
-      disconnect?.();
-      disconnect?.();
+    disconnect?.();
+    disconnect?.();
 
-      expect(abort.signal.aborted).toBe(true);
-      // The guard is `finished`, not "already aborted", so the second close
-      // still logs. What must not happen is a throw.
-      expect(libLog.warn).toHaveBeenCalledTimes(2);
-    } finally {
-      await env.cleanup();
-    }
+    expect(abort.signal.aborted).toBe(true);
+    // The guard is `finished`, not "already aborted", so the second close
+    // still logs. What must not happen is a throw.
+    expect(libLog.warn).toHaveBeenCalledTimes(2);
   });
 
   it("exposes a manual abort", async () => {
-    const env = await boot();
-    try {
-      const { createRequestAbort } = await import("../requestAbort.js");
-      const abort = createRequestAbort({});
-      abort.abort();
-      expect(abort.signal.aborted).toBe(true);
-    } finally {
-      await env.cleanup();
-    }
+    const abort = createRequestAbort({});
+    abort.abort();
+    expect(abort.signal.aborted).toBe(true);
   });
 
   it("works with no disconnect hook at all", async () => {
-    const env = await boot();
-    try {
-      const { createRequestAbort } = await import("../requestAbort.js");
-      const abort = createRequestAbort();
-      expect(abort.signal.aborted).toBe(false);
-      abort.markFinished();
-      abort.abort();
-      expect(abort.signal.aborted).toBe(true);
-    } finally {
-      await env.cleanup();
-    }
+    const abort = createRequestAbort();
+    expect(abort.signal.aborted).toBe(false);
+    abort.markFinished();
+    abort.abort();
+    expect(abort.signal.aborted).toBe(true);
   });
 });
 
 describe("resolveConversation", () => {
   it("loads an existing conversation's history in id order", async () => {
-    const env = await boot();
-    try {
-      const convId = await insertConversation(env.db);
-      await insertMessage(env.db, convId, "user", "first");
-      await insertMessage(env.db, convId, "assistant", "second");
-      await insertMessage(env.db, convId, "tool", "ignored");
+    const convId = await insertConversation(db);
+    await insertMessage(db, convId, "user", "first");
+    await insertMessage(db, convId, "assistant", "second");
+    await insertMessage(db, convId, "tool", "ignored");
 
-      const result = await env.resolveConversation("user-1", convId, "hi");
+    const result = await resolveConversation("user-1", convId, "hi");
 
-      expect(result).toMatchObject({ ok: true, id: convId });
-      if (!result.ok) throw new Error("expected ok");
-      // Only user/assistant turns are replayed, and in insertion order.
-      expect(result.history.map((entry) => entry.role)).toEqual([
-        "user",
-        "assistant",
-      ]);
-      expect(result.history.map((entry) => entry.message)).toEqual([
-        "first",
-        "second",
-      ]);
-    } finally {
-      await env.cleanup();
-    }
+    expect(result).toMatchObject({ ok: true, id: convId });
+    if (!result.ok) throw new Error("expected ok");
+    // Only user/assistant turns are replayed, and in insertion order.
+    expect(result.history.map((entry) => entry.role)).toEqual([
+      "user",
+      "assistant",
+    ]);
+    expect(result.history.map((entry) => entry.message)).toEqual([
+      "first",
+      "second",
+    ]);
   });
 
   it("returns the stored compaction state", async () => {
-    const env = await boot();
-    try {
-      const convId = await insertConversation(env.db, {
-        summary: "earlier summary",
-        throughMessageId: 3,
-      });
+    const convId = await insertConversation(db, {
+      summary: "earlier summary",
+      throughMessageId: 3,
+    });
 
-      const result = await env.resolveConversation("user-1", convId, "hi");
+    const result = await resolveConversation("user-1", convId, "hi");
 
-      if (!result.ok) throw new Error("expected ok");
-      expect(result.compaction).toEqual({
-        summary: "earlier summary",
-        throughMessageId: 3,
-      });
-    } finally {
-      await env.cleanup();
-    }
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.compaction).toEqual({
+      summary: "earlier summary",
+      throughMessageId: 3,
+    });
   });
 
   it("reports a missing compaction state as empty rather than undefined", async () => {
-    const env = await boot();
-    try {
-      const convId = await insertConversation(env.db);
+    const convId = await insertConversation(db);
 
-      const result = await env.resolveConversation("user-1", convId, "hi");
+    const result = await resolveConversation("user-1", convId, "hi");
 
-      if (!result.ok) throw new Error("expected ok");
-      expect(result.compaction).toEqual({
-        summary: null,
-        throughMessageId: null,
-      });
-    } finally {
-      await env.cleanup();
-    }
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.compaction).toEqual({
+      summary: null,
+      throughMessageId: null,
+    });
   });
 
   it("creates a new conversation when no id is given", async () => {
-    const env = await boot();
-    try {
-      const result = await env.resolveConversation(
-        "user-1",
-        undefined,
-        "A brand new question",
-      );
+    const result = await resolveConversation(
+      "user-1",
+      undefined,
+      "A brand new question",
+    );
 
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) throw new Error("expected ok");
-      expect(result.history).toEqual([]);
-      expect(result.compaction).toEqual({
-        summary: null,
-        throughMessageId: null,
-      });
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) throw new Error("expected ok");
+    expect(result.history).toEqual([]);
+    expect(result.compaction).toEqual({
+      summary: null,
+      throughMessageId: null,
+    });
 
-      const row = await env.db
-        .selectFrom("conversations")
-        .select(["user_id", "title"])
-        .where("id", "=", result.id)
-        .executeTakeFirstOrThrow();
-      expect(row.user_id).toBe("user-1");
-      expect(row.title).toBe("A brand new question...");
-    } finally {
-      await env.cleanup();
-    }
+    const row = await db
+      .selectFrom("conversations")
+      .select(["user_id", "title"])
+      .where("id", "=", result.id)
+      .executeTakeFirstOrThrow();
+    expect(row.user_id).toBe("user-1");
+    expect(row.title).toBe("A brand new question...");
   });
 
   it("truncates a long first message into the title", async () => {
-    const env = await boot();
-    try {
-      const long = "x".repeat(120);
+    const long = "x".repeat(120);
 
-      const result = await env.resolveConversation("user-1", undefined, long);
-      if (!result.ok) throw new Error("expected ok");
+    const result = await resolveConversation("user-1", undefined, long);
+    if (!result.ok) throw new Error("expected ok");
 
-      const row = await env.db
-        .selectFrom("conversations")
-        .select("title")
-        .where("id", "=", result.id)
-        .executeTakeFirstOrThrow();
-      expect(row.title).toBe(`${"x".repeat(50)}...`);
-    } finally {
-      await env.cleanup();
-    }
+    const row = await db
+      .selectFrom("conversations")
+      .select("title")
+      .where("id", "=", result.id)
+      .executeTakeFirstOrThrow();
+    expect(row.title).toBe(`${"x".repeat(50)}...`);
   });
 
   it("refuses a conversation owned by another user", async () => {
-    const env = await boot();
-    try {
-      const convId = await insertConversation(env.db, { userId: "owner" });
+    const convId = await insertConversation(db, { userId: "owner" });
 
-      // The loader scopes by user, so a leaked id must not disclose history.
-      await expect(
-        env.resolveConversation("intruder", convId, "hi"),
-      ).resolves.toEqual({
-        ok: false,
-        reason: "Conversation not found",
-      });
-    } finally {
-      await env.cleanup();
-    }
+    // The loader scopes by user, so a leaked id must not disclose history.
+    await expect(
+      resolveConversation("intruder", convId, "hi"),
+    ).resolves.toEqual({
+      ok: false,
+      reason: "Conversation not found",
+    });
   });
 
   it("reports a missing conversation id", async () => {
-    const env = await boot();
-    try {
-      await expect(
-        env.resolveConversation("user-1", 424_242, "hi"),
-      ).resolves.toEqual({
+    await expect(resolveConversation("user-1", 424_242, "hi")).resolves.toEqual(
+      {
         ok: false,
         reason: "Conversation not found",
-      });
-    } finally {
-      await env.cleanup();
-    }
+      },
+    );
   });
 });
 
@@ -549,8 +453,6 @@ describe("parseFiles", () => {
   }
 
   it("passes the message through when there are no files", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     await expect(parseFiles(undefined, "hello")).resolves.toEqual({
       hasFiles: false,
       message: "hello",
@@ -558,8 +460,6 @@ describe("parseFiles", () => {
   });
 
   it("passes the message through for an empty file list", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     await expect(parseFiles([], "hello")).resolves.toEqual({
       hasFiles: false,
       message: "hello",
@@ -567,7 +467,6 @@ describe("parseFiles", () => {
   });
 
   it("extracts a real pdf through the real parser", async () => {
-    const { parseFiles } = await import("../attachments.js");
     const pdf = await makePdf(["Page one body", "Page two body"]);
 
     const result = await parseFiles(
@@ -581,7 +480,6 @@ describe("parseFiles", () => {
   });
 
   it("caps the pages read from a pdf", async () => {
-    const { parseFiles } = await import("../attachments.js");
     // Five pages is the default cap; the sixth must not appear.
     const pdf = await makePdf(["P1", "P2", "P3", "P4", "P5", "P6"]);
 
@@ -595,8 +493,6 @@ describe("parseFiles", () => {
   });
 
   it("reads a csv through the real spreadsheet reader", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     const result = await parseFiles(
       [textFile("a.csv", "text/csv", "name,age\nalice,30\n")],
       "summarise",
@@ -608,8 +504,6 @@ describe("parseFiles", () => {
   });
 
   it("falls back to raw text for other mime types", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     const result = await parseFiles(
       [textFile("a.txt", "text/plain", "plain body")],
       "x",
@@ -619,7 +513,6 @@ describe("parseFiles", () => {
   });
 
   it("fences every file and keeps the user message last", async () => {
-    const { parseFiles } = await import("../attachments.js");
     const pdf = await makePdf(["pdf body"]);
 
     const result = await parseFiles(
@@ -639,8 +532,6 @@ describe("parseFiles", () => {
   });
 
   it("rejects more files than the cap", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     await expect(
       parseFiles(
         [
@@ -655,8 +546,6 @@ describe("parseFiles", () => {
   });
 
   it("honours a custom file cap", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     await expect(
       parseFiles(
         [
@@ -670,8 +559,6 @@ describe("parseFiles", () => {
   });
 
   it("rejects a file over the byte cap", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     const big = textFile("a.txt", "text/plain", "x".repeat(5_000));
     await expect(parseFiles([big], "x", { maxBytes: 1_000 })).rejects.toThrow(
       '"a.txt" is larger than 1000 bytes',
@@ -679,8 +566,6 @@ describe("parseFiles", () => {
   });
 
   it("rejects an unsupported mime type", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     await expect(
       parseFiles(
         [textFile("a.bin", "application/octet-stream", "binary")],
@@ -692,8 +577,6 @@ describe("parseFiles", () => {
   });
 
   it("propagates a parser failure", async () => {
-    const { parseFiles } = await import("../attachments.js");
-
     await expect(
       // Not a PDF at all, so the real parser throws.
       parseFiles([textFile("a.pdf", "application/pdf", "not a pdf")], "x"),
@@ -706,7 +589,6 @@ describe("parseFiles", () => {
  * parser rather than a stub.
  */
 async function makePdf(pages: string[]): Promise<Buffer> {
-  const { PDFDocument, StandardFonts } = await import("pdf-lib");
   const doc = await PDFDocument.create();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   for (const text of pages) {

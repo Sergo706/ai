@@ -15,15 +15,20 @@ export interface RetryOutcome {
 
 /** Knobs a worker reads from its environment. */
 export interface WorkerOptions {
-  pgUrl: string;
+  /** Postgres URL. Required unless `sqlitePath` is provided. */
+  pgUrl?: string;
+  /** SQLite file path. When set, the worker configures SQLite instead of Postgres. */
+  sqlitePath?: string;
   /** Redis URL, or `"memory"` for a process-local event store. */
-  redisUrl: string;
+  redisUrl?: string;
   /** Lease TTL in milliseconds. The worker clamps to a minimum of 5000. */
   leaseTtlMs?: number;
   /** Heartbeat interval in milliseconds, clamped to half the TTL. */
   heartbeatIntervalMs?: number;
   /** Recovery sweep interval in milliseconds. */
   sweepIntervalMs?: number;
+  /** Maximum runs one recovery sweep will adopt at once. */
+  maxAdoptPerSweep?: number;
   /** Resume cap, shared by the sweep and `retryRun`. */
   maxResumeAttempts?: number;
   /** Grace before a row with no registered runner is closed. */
@@ -32,6 +37,8 @@ export interface WorkerOptions {
   streamMaxLen?: number;
   /** How long one blocking read waits. */
   blockMs?: number;
+  /** How long finished runs stay in the local registry before disposal. */
+  retainFinishedMs?: number;
   /** Set `false` to boot a replica that does NOT know the `stress` runner. */
   hasRunner?: boolean;
   /**
@@ -88,6 +95,19 @@ export interface WorkerHealth {
   nowMs: number;
 }
 
+/** Runtime handle and task counters reported by `GET /metrics`. */
+export interface WorkerMetrics {
+  localRunCount: number;
+  runningTasks: number;
+}
+
+/** Result of publishing events into a worker's local `RunHandle`. */
+export interface LocalPublishResult {
+  firstId: string;
+  lastId: string;
+  survivingIds: string[];
+}
+
 /** The body `POST /start` accepts. */
 export interface StartRunBody {
   runId: string;
@@ -95,6 +115,12 @@ export interface StartRunBody {
   stepMs: number;
   name?: string;
   publishEvents?: boolean;
+  /** If set, throw a transient network error (`ECONNRESET`) right before this phase. */
+  failTransientAtPhase?: string;
+  /** Delay before throwing `failTransientAtPhase`, letting a race land in flight. */
+  pauseBeforeFailMs?: number;
+  /** Delay after the last phase before returning, letting `requestAbort` race `finishRun`. */
+  pauseBeforeFinishMs?: number;
 }
 
 /** The body `POST /persistChatRun` accepts. */
@@ -102,11 +128,14 @@ export interface PersistChatRunBody {
   runId: string;
   conversationId: number;
   status: "finished" | "aborted" | "failed";
+  /** Optional assistant reply text fed into `TraceCollector` so `saveAssistantMessage` runs. */
+  text?: string;
 }
 
 /** HTTP operations exposed by a running worker replica. */
 export interface WorkerApi {
   health: () => Promise<WorkerHealth>;
+  metrics: () => Promise<WorkerMetrics>;
   boot: () => Promise<void>;
   unboot: () => Promise<void>;
   startRecovery: () => Promise<void>;
@@ -129,6 +158,14 @@ export interface WorkerApi {
     lastId?: string,
     done?: boolean,
   ) => Promise<string>;
+  /** Publish `count` events into this worker's in-process `RunHandle`. */
+  localPublish: (
+    runId: string,
+    count: number,
+    done?: boolean,
+  ) => Promise<LocalPublishResult>;
+  /** Stream a run held in this worker's in-process `RunHandle` via `streamFromRun`. */
+  localStream: (runId: string, since?: string) => Promise<StreamFrame[]>;
   /** Read one page of the run's stored event log. */
   page: (
     runId: string,
@@ -137,6 +174,8 @@ export interface WorkerApi {
   ) => Promise<WorkerEventPage>;
   /** Stream a run from the shared event store via `streamFromStore` until close. */
   stream: (runId: string, since?: string) => Promise<StreamFrame[]>;
+  /** Build the live `GET /sse` URL for streaming `runId` via `streamFromStore`. */
+  sseUrl: (runId: string, since?: string) => string;
   /** Delete a run's stored event log, as the retention path does. */
   dropStream: (runId: string) => Promise<void>;
   /** Finish a chat turn through `persistChatRun`, the real last writer. */

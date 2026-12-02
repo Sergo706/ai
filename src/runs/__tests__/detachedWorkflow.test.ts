@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { silentLogger } from "~~/test/test-utils/logger";
+import { drainAvailable } from "~~/test/test-utils/stream";
 import type { SseFrame } from "~/types/Chat.js";
 import {
   attachDetachedWorkflow,
@@ -17,10 +19,7 @@ import { getRun } from "../runRegistry.js";
  * indistinguishable from the run having died.
  */
 
-const log = {
-  debug: () => {},
-  warn: () => {},
-} as never;
+const log = silentLogger();
 
 const silent = (): void => {};
 
@@ -151,26 +150,7 @@ describe("attachDetachedWorkflow", () => {
 async function collect(
   stream: ReadableStream<Uint8Array>,
 ): Promise<Record<string, unknown>[]> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let text = "";
-  try {
-    for (;;) {
-      const step = await Promise.race([
-        reader.read(),
-        new Promise<null>((resolve) => {
-          setTimeout(() => {
-            resolve(null);
-          }, 20);
-        }),
-      ]);
-      if (step === null || step.done) break;
-      text += decoder.decode(step.value, { stream: true });
-    }
-  } finally {
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
-  }
+  const text = await drainAvailable(stream, 20);
   return text
     .split("\n\n")
     .map((block) => block.trim())

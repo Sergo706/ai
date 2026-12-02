@@ -66,6 +66,20 @@ export function staleCutoff(): RawBuilder<string> {
 }
 
 /**
+ * Current database server time in epoch milliseconds.
+ *
+ * Used anywhere lease or grace-window ages must agree across replicas even
+ * when a replica's local `Date.now()` clock has drifted.
+ */
+export async function getDbTimeMs(): Promise<number> {
+  const result = await sql<{
+    now: string | Date;
+  }>`select ${dbTimestamp()} as now`.execute(getDb());
+  const raw = result.rows[0]?.now;
+  return raw instanceof Date ? raw.getTime() : new Date(raw).getTime();
+}
+
+/**
  * Claim a run so only this process may work on it.
  *
  * Also reclaims a run whose previous owner stopped heartbeating.

@@ -1,14 +1,15 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type Redis from "ioredis";
-import OpenAI from "openai";
-import type { Pool } from "pg";
+import Redis from "ioredis";
+import { Pool as PgPool, type Pool } from "pg";
 import { vi } from "vitest";
-
 import type { ConfigurationInput, Logger } from "../../src/config/configSchema";
-import { loadPeer } from "../../src/utils/loadPeerDepend";
 import { makeSpyLogger } from "./logger";
+import { truncateAll } from "./services";
+import { offlineClient } from "./streamLlm";
+
+export { offlineClient };
 
 type ConfigModule = typeof import("../../src/config/config");
 
@@ -53,10 +54,6 @@ export interface LoadConfigOptions {
   logger?: Logger;
 }
 
-function offlineOpenAi(): OpenAI {
-  return new OpenAI({ apiKey: "test-key", baseURL: "http://127.0.0.1:1/v1" });
-}
-
 let tempDirs: string[] = [];
 
 /**
@@ -94,10 +91,6 @@ export async function loadConfig(
     if (options.pgUrl === undefined) {
       throw new Error("loadConfig: `pgUrl` is required for the pg dialect.");
     }
-    const { Pool: PgPool } = await loadPeer<typeof import("pg")>(
-      "pg",
-      "the postgres test dialect",
-    );
     pool = new PgPool({ connectionString: options.pgUrl, max: 4 });
   } else {
     sqliteDir = mkdtempSync(join(tmpdir(), "ai-test-"));
@@ -106,11 +99,7 @@ export async function loadConfig(
   }
 
   if (options.redisUrl !== undefined) {
-    const { default: RedisClient } = await loadPeer<typeof import("ioredis")>(
-      "ioredis",
-      "a real Redis in tests",
-    );
-    redis = new RedisClient(options.redisUrl, {
+    redis = new Redis(options.redisUrl, {
       maxRetriesPerRequest: 3,
       lazyConnect: false,
     });
@@ -121,12 +110,12 @@ export async function loadConfig(
   const input: ConfigurationInput = {
     db: storage,
     redis: redis ?? "memory",
-    openAiConfig: offlineOpenAi(),
+    openAiConfig: offlineClient(),
     embeddingConfig: {
-      client: offlineOpenAi(),
+      client: offlineClient(),
       dimensions,
-      matchingModel: "test-embedding",
-      retrievalModel: "test-embedding",
+      matchingModel: "test-matching",
+      retrievalModel: "test-retrieval",
     },
     logger,
     ...options.overrides,
@@ -147,11 +136,7 @@ export async function loadConfig(
     sqlitePath,
     logger: spies,
     truncate: async () => {
-      await db.deleteFrom("runs").execute();
-      await db.deleteFrom("messages").execute();
-      await db.deleteFrom("conversations").execute();
-      await db.deleteFrom("document_chunks").execute();
-      await db.deleteFrom("documents").execute();
+      await truncateAll(db, dialect === "pg" ? "postgres" : "sqlite");
     },
     cleanup: async () => {
       await db.destroy().catch(() => {

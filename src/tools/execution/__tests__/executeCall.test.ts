@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { parseToolError } from "~~/test/test-utils/tools";
 import type {
   ToolCall,
   ToolExecutionContext,
@@ -59,7 +60,7 @@ describe("executeToolCall", () => {
       { search: vi.fn() },
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("UNSUPPORTED_TOOL_TYPE");
+    expect(parseToolError(out).code).toBe("UNSUPPORTED_TOOL_TYPE");
   });
 
   it("refuses to run a tool the caller never advertised", async () => {
@@ -71,7 +72,7 @@ describe("executeToolCall", () => {
       { delete_everything: handler },
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("UNKNOWN_TOOL");
+    expect(parseToolError(out).code).toBe("UNKNOWN_TOOL");
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -83,7 +84,7 @@ describe("executeToolCall", () => {
       undefined,
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("MISSING_HANDLER");
+    expect(parseToolError(out).code).toBe("MISSING_HANDLER");
   });
 
   it("rejects unparseable arguments", async () => {
@@ -95,7 +96,7 @@ describe("executeToolCall", () => {
       { search: handler },
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("INVALID_ARGUMENTS");
+    expect(parseToolError(out).code).toBe("INVALID_ARGUMENTS");
     expect(handler).not.toHaveBeenCalled();
   });
 
@@ -107,7 +108,7 @@ describe("executeToolCall", () => {
       { search: vi.fn() },
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("INVALID_ARGUMENTS");
+    expect(parseToolError(out).code).toBe("INVALID_ARGUMENTS");
   });
 
   it("rejects a JSON null argument object", async () => {
@@ -118,7 +119,7 @@ describe("executeToolCall", () => {
       { search: vi.fn() },
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("INVALID_ARGUMENTS");
+    expect(parseToolError(out).code).toBe("INVALID_ARGUMENTS");
   });
 
   it("reports a missing handler when neither executor nor handler exists", async () => {
@@ -129,7 +130,7 @@ describe("executeToolCall", () => {
       undefined,
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("MISSING_HANDLER");
+    expect(parseToolError(out).code).toBe("MISSING_HANDLER");
   });
 
   it("uses the executor when both are supplied", async () => {
@@ -158,7 +159,7 @@ describe("executeToolCall", () => {
       },
       context,
     );
-    const parsed = JSON.parse(out).error;
+    const parsed = parseToolError(out);
     expect(parsed.code).toBe("TOOL_EXECUTION_FAILED");
     expect(parsed.message).not.toContain("database on fire");
   });
@@ -173,7 +174,7 @@ describe("executeToolCall", () => {
       undefined,
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("TOOL_EXECUTION_FAILED");
+    expect(parseToolError(out).code).toBe("TOOL_EXECUTION_FAILED");
   });
 
   it("reports a handler that returned nothing serializable", async () => {
@@ -184,7 +185,7 @@ describe("executeToolCall", () => {
       { search: () => undefined },
       context,
     );
-    expect(JSON.parse(out).error.code).toBe("INVALID_TOOL_RESULT");
+    expect(parseToolError(out).code).toBe("INVALID_TOOL_RESULT");
   });
 
   it("passes a string result through unchanged", async () => {

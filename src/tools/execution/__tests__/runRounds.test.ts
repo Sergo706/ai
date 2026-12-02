@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+import { sleep } from "~~/test/test-utils/async";
+import { parseToolError } from "~~/test/test-utils/tools";
 import type {
   AgentEvent,
   ToolLoopOptions,
@@ -338,7 +340,7 @@ describe("runToolRounds — budgets", () => {
       (message) => message.role === "tool",
     ) as { content: string }[];
     expect(toolMessages).toHaveLength(3);
-    expect(JSON.parse(toolMessages[2]?.content ?? "{}").error.code).toBe(
+    expect(parseToolError(toolMessages[2]?.content).code).toBe(
       "CALL_LIMIT_EXCEEDED",
     );
   });
@@ -461,7 +463,7 @@ describe("runToolRounds — concurrency", () => {
           search: async () => {
             active += 1;
             peak = Math.max(peak, active);
-            await new Promise((resolve) => setTimeout(resolve, 1));
+            await sleep(1);
             active -= 1;
             return "ok";
           },
@@ -496,7 +498,7 @@ describe("runToolRounds — concurrency", () => {
           search: async () => {
             active += 1;
             peak = Math.max(peak, active);
-            await new Promise((resolve) => setTimeout(resolve, 1));
+            await sleep(1);
             active -= 1;
             return "ok";
           },
@@ -537,10 +539,7 @@ describe("runToolRounds — concurrency", () => {
       if (startedTools.has("alpha") && startedTools.has("beta")) {
         releaseBoth();
       }
-      await Promise.race([
-        bothStarted,
-        new Promise((resolve) => setTimeout(resolve, 25)),
-      ]);
+      await Promise.race([bothStarted, sleep(25)]);
       totalActive -= 1;
       return `${toolName}-ok`;
     };

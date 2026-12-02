@@ -1,7 +1,6 @@
 import { encode, frame, SSE_HEARTBEAT } from "../chat/sse";
 import { StoredEvent } from "../types/Chat";
-import { firstIndexAfter } from "./eventStore";
-import { FIRST_ID } from "./eventStore";
+import { compareIds, firstIndexAfter, FIRST_ID } from "./eventStore";
 import type { StreamFromRunParams } from "./types";
 
 /**
@@ -71,6 +70,20 @@ export function streamFromRun(
         send(frame({ type: "init", conversationId, runId: run.id }));
       }
       const startIndex = firstIndexAfter(run.eventIds, since);
+      if (
+        since !== FIRST_ID &&
+        run.eventIds.length > 0 &&
+        (run.trimmed ?? 0) > 0 &&
+        compareIds(since, run.eventIds[0]) < 0
+      ) {
+        send(
+          frame({
+            type: "truncated",
+            afterId: since,
+            firstAvailableId: run.eventIds[0],
+          }),
+        );
+      }
       for (let i = startIndex; i < run.events.length; i++) {
         if (isClosed()) return;
         send(frame(run.events[i], run.eventIds[i]));

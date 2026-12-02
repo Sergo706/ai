@@ -1,18 +1,6 @@
 import OpenAI from "openai";
 import { vi } from "vitest";
 
-/**
- * Provider transport fakes.
- *
- * The streaming path consumes an async iterable of SSE deltas — a resolved
- * `ChatCompletion` object makes it throw `responseUnavailableError`. These
- * helpers build the shapes the loop reads, and the embedding helper answers at a
- * configured width so `generateEmbedding`'s dimension check passes offline.
- *
- * Only transports are faked; the first thing that genuinely cannot run offline
- * is the network itself.
- */
-
 /** One SSE delta frame in the shape the loop reads. */
 export function delta(
   content: string,
@@ -115,7 +103,10 @@ export function completionFake(...responses: unknown[]): StreamFake {
  * injected. Swapping the transport on a real instance keeps every caller on the
  * ordinary `aiClients()` path — no module mocking, no re-plumbing.
  */
-export function installStreamFake(client: OpenAI, fake: StreamFake): void {
+export function installStreamFake(
+  client: OpenAI,
+  fake: { client: { chat: { completions: { create: unknown } } } },
+): void {
   Object.assign(client.chat.completions, {
     create: fake.client.chat.completions.create,
   });

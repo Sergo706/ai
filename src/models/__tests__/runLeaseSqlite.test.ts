@@ -1,11 +1,17 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
-
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
-
-import type { Database, RunStatus } from "~/db/schema.js";
-import { toJson } from "~/db/utils.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
-import { libLogger, libLog } from "~~/test/test-utils/logger";
+import { getDb } from "~/config/config.js";
+import type { Database } from "~/db/schema.js";
+import * as checkpoints from "../runCheckpoint.js";
+import * as lease from "../runLease.js";
+import { truncateAll } from "~~/test/test-utils/services";
+import {
+  readRun as readRunRow,
+  seedRun as seedRunRow,
+  type SeedRunArgs,
+} from "~~/test/test-utils/dbFixtures";
+import { libLog, resetLibLogger } from "~~/test/test-utils/logger";
+import { longAgo } from "~~/test/test-utils/runs";
 
 /**
  * Cross-dialect parity for the run lease, exercised on `better-sqlite3`.
@@ -30,90 +36,29 @@ import { libLogger, libLog } from "~~/test/test-utils/logger";
  *    here would pass the pg suite and fail in production.
  */
 
-type Lease = typeof import("../runLease.js");
-type Checkpoint = typeof import("../runCheckpoint.js");
-
-interface Harness {
-  env: LoadedConfig;
-  db: Kysely<Database>;
-  lease: Lease;
-  checkpoints: Checkpoint;
-}
-
-let harness: Harness;
-
-beforeAll(async () => {
-  const env = await loadConfig({
-    dialect: "sqlite",
-    logger: libLogger,
-    overrides: {
-      runs: { leaseTtlMs: 5_000, heartbeatIntervalMs: 1_000 },
-    },
-  });
-  // `runLease` captures `LEASE_TTL_MS` at import time, so the modules must be
-  // imported after the configuration they belong to exists.
-  const lease = await import("../runLease.js");
-  const checkpoints = await import("../runCheckpoint.js");
-  harness = { env, db: env.mod.getDb(), lease, checkpoints };
-});
+let db: Kysely<Database>;
 
 beforeEach(async () => {
-  await harness.env.truncate();
+  resetLibLogger();
+  db = getDb();
+  await truncateAll(db, "sqlite");
 });
 
-afterAll(async () => {
-  await harness.env.cleanup();
-});
-
-/** Seeds a `runs` row directly, bypassing the lease protocol. */
-async function seedRun(args: {
-  id: string;
-  status?: RunStatus;
-  owner?: string | null;
-  claimedAt?: string | null;
-  checkpoint?: unknown;
-  attempts?: number;
-}): Promise<void> {
-  await harness.db
-    .insertInto("runs")
-    .values({
-      id: args.id,
-      kind: "workflow",
-      query: "q",
-      status: args.status ?? "running",
-      owner: args.owner ?? null,
-      claimed_at: args.claimedAt ?? null,
-      started_at: new Date().toISOString(),
-      checkpoint: toJson(args.checkpoint ?? null),
-      attempts: args.attempts ?? 0,
-    })
-    .execute();
-}
-
-async function readRun(id: string) {
-  return await harness.db
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", id)
-    .executeTakeFirstOrThrow();
-}
+const seedRun = (args: SeedRunArgs) => seedRunRow(db, args);
+const readRun = (id: string) => readRunRow(db, id);
 
 /** An ISO-8601 string with a real time component, i.e. not `longAgo()`. */
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
-
-function longAgo(ms = 60_000): string {
-  return new Date(Date.now() - ms).toISOString();
-}
 
 describe("claimRun on better-sqlite3", () => {
   it("binds the lease timestamps as strings instead of Dates", async () => {
     await seedRun({ id: "sqlite-claim", status: "interrupted" });
 
-    expect(await harness.lease.claimRun("sqlite-claim")).toBe(true);
+    expect(await lease.claimRun("sqlite-claim")).toBe(true);
 
     const row = await readRun("sqlite-claim");
     expect(row.status).toBe("running");
-    expect(row.owner).toBe(harness.lease.INSTANCE_ID);
+    expect(row.owner).toBe(lease.INSTANCE_ID);
     // A `Date` would have thrown before the row was written, so reaching this
     // line already proves the binding is portable; the shape check pins the
     // format `timestamp()` promises.
@@ -129,7 +74,7 @@ describe("claimRun on better-sqlite3", () => {
   it("does not increment attempts for a run nobody has claimed yet", async () => {
     await seedRun({ id: "sqlite-fresh", claimedAt: null });
 
-    expect(await harness.lease.claimRun("sqlite-fresh")).toBe(true);
+    expect(await lease.claimRun("sqlite-fresh")).toBe(true);
 
     // `running` with no owner and no claim is the one case that is not a
     // resume, so the sweep's cap is not spent on a first attempt.
@@ -143,10 +88,10 @@ describe("claimRun on better-sqlite3", () => {
       claimedAt: longAgo(),
     });
 
-    expect(await harness.lease.claimRun("sqlite-retry")).toBe(true);
+    expect(await lease.claimRun("sqlite-retry")).toBe(true);
 
     const row = await readRun("sqlite-retry");
-    expect(row.owner).toBe(harness.lease.INSTANCE_ID);
+    expect(row.owner).toBe(lease.INSTANCE_ID);
     expect(row.attempts).toBe(1);
   });
 
@@ -158,7 +103,7 @@ describe("claimRun on better-sqlite3", () => {
       claimedAt: new Date().toISOString(),
     });
 
-    expect(await harness.lease.claimRun("sqlite-held")).toBe(false);
+    expect(await lease.claimRun("sqlite-held")).toBe(false);
 
     const row = await readRun("sqlite-held");
     expect(row.owner).toBe("peer:1:x");
@@ -168,10 +113,10 @@ describe("claimRun on better-sqlite3", () => {
 describe("heartbeatRun on better-sqlite3", () => {
   it("renews the lease by advancing claimed_at in the same millisecond-safe shape", async () => {
     await seedRun({ id: "sqlite-beat" });
-    expect(await harness.lease.claimRun("sqlite-beat")).toBe(true);
+    expect(await lease.claimRun("sqlite-beat")).toBe(true);
     const first = (await readRun("sqlite-beat")).claimed_at as string;
 
-    expect(await harness.lease.heartbeatRun("sqlite-beat")).toBe("alive");
+    expect(await lease.heartbeatRun("sqlite-beat")).toBe("alive");
 
     const second = (await readRun("sqlite-beat")).claimed_at as string;
     expect(second).toMatch(ISO);
@@ -187,24 +132,24 @@ describe("heartbeatRun on better-sqlite3", () => {
       claimedAt: new Date().toISOString(),
     });
 
-    expect(await harness.lease.heartbeatRun("sqlite-lost")).toBe("lost");
+    expect(await lease.heartbeatRun("sqlite-lost")).toBe("lost");
   });
 });
 
 describe("checkpoints on better-sqlite3", () => {
   it("parses the snapshot back into an object rather than returning raw text", async () => {
     await seedRun({ id: "sqlite-ckpt" });
-    expect(await harness.lease.claimRun("sqlite-ckpt")).toBe(true);
+    expect(await lease.claimRun("sqlite-ckpt")).toBe(true);
 
     const snapshot = { version: 1, phase: "collect", state: { round: 2 } };
     // `saveCheckpoint` returns `void` and reports refusal through the logger,
     // so the column is the only observable.
-    await harness.checkpoints.saveCheckpoint({
+    await checkpoints.saveCheckpoint({
       runId: "sqlite-ckpt",
       snapshot: snapshot,
     });
 
-    const loaded = await harness.checkpoints.loadCheckpoint("sqlite-ckpt");
+    const loaded = await checkpoints.loadCheckpoint("sqlite-ckpt");
     // `toEqual` on an object fails against a JSON string, which is the exact
     // regression the `fromJson` call guards.
     expect(loaded).toEqual(snapshot);
@@ -213,8 +158,8 @@ describe("checkpoints on better-sqlite3", () => {
 
   it("keeps the column as text, which is why the parse above is required", async () => {
     await seedRun({ id: "sqlite-raw" });
-    expect(await harness.lease.claimRun("sqlite-raw")).toBe(true);
-    await harness.checkpoints.saveCheckpoint({
+    expect(await lease.claimRun("sqlite-raw")).toBe(true);
+    await checkpoints.saveCheckpoint({
       runId: "sqlite-raw",
       snapshot: { version: 1, phase: "collect", state: {} },
     });
@@ -229,7 +174,7 @@ describe("checkpoints on better-sqlite3", () => {
   it("refuses a checkpoint written by a replica that lost the lease", async () => {
     await seedRun({ id: "sqlite-zombie", owner: "peer:1:x" });
 
-    await harness.checkpoints.saveCheckpoint({
+    await checkpoints.saveCheckpoint({
       runId: "sqlite-zombie",
       snapshot: { version: 1, phase: "collect", state: {} },
     });
@@ -246,7 +191,7 @@ describe("checkpoints on better-sqlite3", () => {
     await seedRun({ id: "sqlite-zombie-finish", owner: "peer:2:y" });
 
     expect(
-      await harness.lease.finishRun({
+      await lease.finishRun({
         runId: "sqlite-zombie-finish",
         stopReason: "complete",
         partial: { stale: true },
@@ -260,7 +205,7 @@ describe("checkpoints on better-sqlite3", () => {
   });
 
   it("reports a missing run instead of the lease message", async () => {
-    await harness.checkpoints.saveCheckpoint({
+    await checkpoints.saveCheckpoint({
       runId: "sqlite-nothing",
       snapshot: { version: 1, phase: "collect", state: {} },
     });
@@ -275,9 +220,9 @@ describe("checkpoints on better-sqlite3", () => {
 describe("releaseRun on better-sqlite3", () => {
   it("clears the lease it owns", async () => {
     await seedRun({ id: "sqlite-release" });
-    expect(await harness.lease.claimRun("sqlite-release")).toBe(true);
+    expect(await lease.claimRun("sqlite-release")).toBe(true);
 
-    await harness.lease.releaseRun("sqlite-release");
+    await lease.releaseRun("sqlite-release");
 
     const row = await readRun("sqlite-release");
     expect(row.owner).toBeNull();
@@ -292,7 +237,7 @@ describe("releaseRun on better-sqlite3", () => {
       claimedAt: claimTime,
     });
 
-    await harness.lease.releaseRun("sqlite-peer-release");
+    await lease.releaseRun("sqlite-peer-release");
 
     const row = await readRun("sqlite-peer-release");
     expect(row.owner).toBe("peer:1:x");
@@ -318,7 +263,7 @@ describe("markStaleRunsInterrupted on better-sqlite3", () => {
 
     // The `WHERE claimed_at < ?` bound is a string for the same reason the
     // `SET` is; a `Date` here would throw and the sweep would abort.
-    expect(await harness.lease.markStaleRunsInterrupted()).toBe(1);
+    expect(await lease.markStaleRunsInterrupted()).toBe(1);
 
     const orphan = await readRun("sweep-orphan");
     expect(orphan.status).toBe("interrupted");
@@ -346,7 +291,7 @@ describe("markStaleRunsInterrupted on better-sqlite3", () => {
       checkpoint: { version: 1, phase: "collect", state: {} },
     });
 
-    expect(await harness.lease.markStaleRunsInterrupted()).toBe(0);
+    expect(await lease.markStaleRunsInterrupted()).toBe(0);
     expect((await readRun("sweep-only-resumable")).status).toBe("running");
   });
 });

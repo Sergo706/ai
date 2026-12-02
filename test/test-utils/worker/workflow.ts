@@ -1,5 +1,6 @@
 import { sql } from "kysely";
 import { getConfiguration, getDb } from "../../../src/config/config";
+import { fromJson } from "../../../src/db/utils";
 import { INSTANCE_ID } from "../../../src/models/runLease";
 import {
   loadCheckpoint,
@@ -7,17 +8,21 @@ import {
 } from "../../../src/models/runCheckpoint";
 import { checkpoint } from "../../../src/runs/checkpoint";
 import { attachDetachedWorkflow } from "../../../src/runs/detachedWorkflow";
+import { lastStreamId } from "../../../src/runs/eventStore";
 import { runWorkflow } from "../../../src/runs/workflowRun";
 import type { RunResumer } from "../../../src/runs/types";
 import type { JournalRow, StartRunBody } from "./types";
 
 const JOURNAL_TABLE = "run_stress_journal";
 
-export async function ensureJournal(): Promise<void> {
+export async function ensureJournal(isSqlite = false): Promise<void> {
+  const idColumn = isSqlite
+    ? "integer primary key autoincrement"
+    : "bigserial primary key";
   await sql
     .raw(
       `create table if not exists ${JOURNAL_TABLE} (
-        id bigserial primary key,
+        id ${idColumn},
         run_id text not null,
         phase text not null,
         owner text not null,
@@ -53,6 +58,13 @@ function abortError(runId: string): Error {
   return new Error(`Lease lost for run ${runId}`);
 }
 
+interface ExecuteOptions {
+  onPhase?: (phase: string) => void;
+  failTransientAtPhase?: string;
+  pauseBeforeFailMs?: number;
+  pauseBeforeFinishMs?: number;
+}
+
 /**
  * The workflow under test: a list of phases, each a durable checkpoint.
  *
@@ -66,7 +78,7 @@ async function executePhases(
   phases: string[],
   stepMs: number,
   leaseSignal: AbortSignal,
-  onPhase?: (phase: string) => void,
+  options: ExecuteOptions = {},
 ): Promise<{ completed: string[] }> {
   const existing = await loadCheckpoint(runId);
   const resumeAfter = existing === null ? -1 : phases.indexOf(existing.phase);
@@ -75,6 +87,16 @@ async function executePhases(
   for (let index = resumeAfter + 1; index < phases.length; index++) {
     if (leaseSignal.aborted) throw abortError(runId);
     const phase = phases[index];
+
+    if (options.failTransientAtPhase === phase) {
+      if (options.pauseBeforeFailMs !== undefined) {
+        await sleep(options.pauseBeforeFailMs);
+      }
+      const err = new Error(`Transient network failure before ${phase}`);
+      Object.assign(err, { code: "ECONNRESET" });
+      throw err;
+    }
+
     await sleep(stepMs);
     await saveCheckpoint({
       runId,
@@ -95,8 +117,12 @@ async function executePhases(
       throw abortError(runId);
     }
     completed.push(phase);
-    onPhase?.(phase);
     await journalPhase(runId, phase);
+    options.onPhase?.(phase);
+  }
+
+  if (options.pauseBeforeFinishMs !== undefined) {
+    await sleep(options.pauseBeforeFinishMs);
   }
 
   return { completed };
@@ -113,28 +139,61 @@ export function makeResumer(
     adopt: async (row) => {
       // No claim here on purpose: `runWorkflow` claims a resumed run itself and
       // treats a refusal as fatal ("already owned by another process").
-      const input = row.input as { phases?: string[]; stepMs?: number } | null;
+      const input = fromJson<{
+        phases?: string[];
+        stepMs?: number;
+        publishEvents?: boolean;
+      }>(row.input);
       const phases = input?.phases ?? ["alpha", "beta", "gamma"];
       const stepMs = input?.stepMs ?? 50;
+      const publishEvents = input?.publishEvents === true;
+      const log = getConfiguration().logger;
+      let detached: ReturnType<typeof attachDetachedWorkflow> | undefined;
+
       const task = runWorkflow(
         { kind: "workflow", query: row.query, resumeRunId: row.id },
         async (ctx) => {
+          // Attach only after `runWorkflow` wins the lease claim so a replica
+          // that loses a resume race never writes an error frame to the stream.
+          if (publishEvents) {
+            const seedAfterId = await lastStreamId(row.id);
+            detached = attachDetachedWorkflow({
+              runId: row.id,
+              kind: "workflow",
+              ...(seedAfterId === undefined ? {} : { seedAfterId }),
+              log,
+            });
+          }
+          const emit = detached?.tee(() => undefined);
           const { completed } = await executePhases(
             row.id,
             phases,
             stepMs,
             ctx.leaseSignal,
+            emit
+              ? {
+                  onPhase: (phase) => {
+                    emit({ type: "phase", phase });
+                  },
+                }
+              : undefined,
           );
           return { data: { completed }, stopReason: "complete" };
         },
-        getConfiguration().logger,
-      );
+        log,
+      )
+        .then((payload) => {
+          detached?.finish({ type: "result", data: payload.data });
+          return payload;
+        })
+        .catch((err: unknown) => {
+          detached?.fail();
+          throw err;
+        });
+
       running.set(row.id, task);
       task.catch((err: unknown) => {
-        getConfiguration().logger.warn(
-          { err, runId: row.id },
-          "[stress] Resume attempt ended",
-        );
+        log.warn({ err, runId: row.id }, "[stress] Resume attempt ended");
       });
       await task.catch(() => undefined);
     },
@@ -159,7 +218,11 @@ export function startTrackedWorkflow(
       kind: "workflow",
       name: start.name ?? "stress",
       query: "stress",
-      input: { phases: start.phases, stepMs: start.stepMs },
+      input: {
+        phases: start.phases,
+        stepMs: start.stepMs,
+        ...(start.publishEvents === true ? { publishEvents: true } : {}),
+      },
       runId: start.runId,
     },
     async (ctx) => {
@@ -168,11 +231,24 @@ export function startTrackedWorkflow(
         start.phases,
         start.stepMs,
         ctx.leaseSignal,
-        emit
-          ? (phase) => {
-              emit({ type: "phase", phase });
-            }
-          : undefined,
+        {
+          ...(emit
+            ? {
+                onPhase: (phase) => {
+                  emit({ type: "phase", phase });
+                },
+              }
+            : {}),
+          ...(start.failTransientAtPhase === undefined
+            ? {}
+            : { failTransientAtPhase: start.failTransientAtPhase }),
+          ...(start.pauseBeforeFailMs === undefined
+            ? {}
+            : { pauseBeforeFailMs: start.pauseBeforeFailMs }),
+          ...(start.pauseBeforeFinishMs === undefined
+            ? {}
+            : { pauseBeforeFinishMs: start.pauseBeforeFinishMs }),
+        },
       );
       return { data: { completed }, stopReason: "complete" };
     },

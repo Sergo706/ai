@@ -2,6 +2,7 @@ import { envInt } from "@riavzon/utils/server";
 import { findRunResumer, listRunResumers } from "./resumerRegistry";
 import {
   findResumableRuns,
+  getDbTimeMs,
   getLeaseTtlMs,
   INSTANCE_ID,
 } from "../models/runLease";
@@ -125,7 +126,8 @@ async function sweepOnce(): Promise<void> {
         const resumer = findRunResumer(row.kind, input.name);
         if (!resumer) {
           const abandonedSince = row.claimed_at ?? row.started_at;
-          const ageMs = Date.now() - new Date(abandonedSince).getTime();
+          const dbNowMs = await getDbTimeMs();
+          const ageMs = dbNowMs - new Date(abandonedSince).getTime();
           if (ageMs < settings.unclaimedGraceMs) {
             log.debug(
               {
@@ -148,6 +150,7 @@ async function sweepOnce(): Promise<void> {
             owner: row.owner,
             onlyIfAttempts: row.attempts,
             onlyIfStale: true,
+            onlyIfOlderThanMs: settings.unclaimedGraceMs,
           }).catch(() => {
             // Best effort: the sweep must not stop because one write failed.
           });

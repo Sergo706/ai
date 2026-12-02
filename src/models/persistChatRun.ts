@@ -1,7 +1,8 @@
+import { getDb } from "../config/config";
 import type { TraceCollector } from "../chat/traceCollector";
+import { dbTimestamp, toJson } from "../db/utils";
 import type { TerminalStatus } from "../runs/types";
-import { saveAssistantMessage } from "./saveMessages";
-import { updateRun } from "./runs";
+import { INSTANCE_ID } from "./runLease";
 
 /** What to record for a finished turn. */
 export interface PersistChatRunArgs {
@@ -20,10 +21,12 @@ export interface PersistChatRunArgs {
 }
 
 /**
- * Save the assistant message and update its run row.
+ * Atomically close a running chat row and store its assistant message.
  *
- * Also called for aborted and failed runs, so partial output is kept rather
- * than lost.
+ * The status and owner fence runs first inside one transaction so a losing
+ * writer (e.g. a turn finishing after cross-replica `requestAbort`, a non-owner
+ * replica, or a concurrent duplicate call) neither overwrites the run nor
+ * leaves an orphaned assistant message behind.
  *
  * @param args - The run to complete and what it produced.
  */
@@ -31,27 +34,48 @@ export async function persistChatRun(args: PersistChatRunArgs): Promise<void> {
   const { runId, conversationId, trace, toolsUsed, status, error } = args;
   const traceValue = trace.toTrace();
 
-  let messageId: number | null = null;
-  if (trace.fullResponse) {
-    const saved = await saveAssistantMessage({
-      conversationId,
-      content: trace.fullResponse,
-      toolsUsed: [...toolsUsed],
-      trace: traceValue,
-    });
-    messageId = saved?.id ?? null;
-  }
+  await getDb()
+    .transaction()
+    .execute(async (trx) => {
+      const claimed = await trx
+        .updateTable("runs")
+        .set({
+          status,
+          error: error ?? null,
+          partial: toJson({
+            text: trace.fullResponse,
+            trace: traceValue ?? undefined,
+          }),
+          finished_at: dbTimestamp(),
+        })
+        .where("id", "=", runId)
+        .where("status", "=", "running")
+        .where((eb) =>
+          eb.or([eb("owner", "is", null), eb("owner", "=", INSTANCE_ID)]),
+        )
+        .returning("id")
+        .executeTakeFirst();
 
-  await updateRun({
-    id: runId,
-    status,
-    error: error ?? null,
-    messageId,
-    partial: {
-      text: trace.fullResponse,
-      trace: traceValue ?? undefined,
-    },
-    finished: true,
-    onlyIfStatus: ["running"],
-  });
+      if (claimed === undefined || !trace.fullResponse) return;
+
+      const saved = await trx
+        .insertInto("messages")
+        .values({
+          conversation_id: conversationId,
+          role: "assistant",
+          content: trace.fullResponse,
+          tools_used: toJson([...toolsUsed]),
+          trace: toJson(traceValue),
+        })
+        .returning("id")
+        .executeTakeFirst();
+
+      if (saved !== undefined) {
+        await trx
+          .updateTable("runs")
+          .set({ message_id: saved.id })
+          .where("id", "=", runId)
+          .execute();
+      }
+    });
 }

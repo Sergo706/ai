@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-
+import { eventually } from "~~/test/test-utils/async";
 import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config.js";
 import { libLogger, resetLibLogger } from "~~/test/test-utils/logger.js";
 
@@ -12,19 +12,6 @@ import { libLogger, resetLibLogger } from "~~/test/test-utils/logger.js";
  */
 
 let env: LoadedConfig;
-
-async function eventually(
-  check: () => boolean | Promise<boolean>,
-  message: string,
-  timeoutMs = 5_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    if (await check()) return;
-    if (Date.now() > deadline) throw new Error(`Timed out: ${message}`);
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
 
 beforeEach(async () => {
   resetLibLogger();

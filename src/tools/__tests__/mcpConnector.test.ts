@@ -1,15 +1,11 @@
-import { afterEach, describe, expect, it } from "vitest";
-
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { createMcpToolset } from "~/tools/mcpConnector.js";
+import { libLog, resetLibLogger } from "~~/test/test-utils/logger.js";
 import {
-  libLog,
-  libLogger,
-  resetLibLogger,
-} from "~~/test/test-utils/logger.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config.js";
-import {
-  startMcpServer,
   type McpServerHandle,
+  startMcpServer,
 } from "~~/test/test-utils/mcpServer.js";
+import { parseToolError } from "~~/test/test-utils/tools";
 
 /**
  * Real-socket tests for the MCP toolset loader.
@@ -20,28 +16,23 @@ import {
  * exercise a network protocol without one end of the wire being local.
  */
 
-let env: LoadedConfig;
 const servers: McpServerHandle[] = [];
-
-async function boot() {
-  resetLibLogger();
-  env = await loadConfig({ dialect: "sqlite", logger: libLogger });
-  return await import("~/tools/mcpConnector.js");
-}
 
 function track(handle: McpServerHandle): McpServerHandle {
   servers.push(handle);
   return handle;
 }
 
+beforeEach(() => {
+  resetLibLogger();
+});
+
 afterEach(async () => {
   for (const server of servers.splice(0)) await server.close();
-  await env.cleanup();
 });
 
 describe("createMcpToolset", () => {
   it("returns an inert toolset for an empty config list", async () => {
-    const { createMcpToolset } = await boot();
     const toolset = await createMcpToolset([]);
 
     expect(toolset.definitions).toEqual([]);
@@ -68,7 +59,6 @@ describe("createMcpToolset", () => {
         ],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, namespace: "web" },
@@ -119,7 +109,6 @@ describe("createMcpToolset", () => {
     const server = track(
       await startMcpServer({ tools: [{ name: "ping", description: "Ping" }] }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     expect(toolset.definitions[0]?.function.name).toBe("ping");
@@ -130,7 +119,6 @@ describe("createMcpToolset", () => {
     const server = track(
       await startMcpServer({ tools: [{ name: "do.something/odd:now" }] }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, namespace: "ns.with dots" },
@@ -145,7 +133,6 @@ describe("createMcpToolset", () => {
     const server = track(
       await startMcpServer({ tools: [{ name: "t".repeat(80) }] }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, namespace: "n".repeat(20) },
@@ -168,7 +155,6 @@ describe("createMcpToolset", () => {
         ],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     expect(toolset.definitions.map((d) => d.function.name)).toEqual([
@@ -186,7 +172,6 @@ describe("createMcpToolset", () => {
   it("merges tool lists from several servers in order", async () => {
     const first = track(await startMcpServer({ tools: [{ name: "one" }] }));
     const second = track(await startMcpServer({ tools: [{ name: "two" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: first.url, namespace: "a" },
@@ -206,7 +191,6 @@ describe("createMcpToolset", () => {
         tools: [{ name: "keep" }, { name: "drop" }],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, exclude: ["drop"] },
@@ -221,7 +205,6 @@ describe("createMcpToolset", () => {
         tools: [{ name: "keep" }, { name: "drop" }],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const seen: string[] = [];
     const toolset = await createMcpToolset([
@@ -240,7 +223,6 @@ describe("createMcpToolset", () => {
 
   it("refreshes the definitions in place", async () => {
     const server = track(await startMcpServer({ tools: [{ name: "first" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     const live = toolset.definitions;
@@ -260,7 +242,6 @@ describe("createMcpToolset", () => {
     const server = track(
       await startMcpServer({ tools: [{ name: "t" }], bearer: "secret-token" }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, auth: { type: "bearer", token: "secret-token" } },
@@ -279,7 +260,6 @@ describe("createMcpToolset", () => {
     const server = track(
       await startMcpServer({ tools: [{ name: "t" }], bearer: "token-1" }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       {
@@ -307,7 +287,6 @@ describe("createMcpToolset", () => {
         headers: { "x-custom": "value" },
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       {
@@ -326,7 +305,6 @@ describe("createMcpToolset", () => {
     const server = track(
       await startMcpServer({ tools: [{ name: "t" }], bearer: "oauth-token" }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       {
@@ -347,7 +325,6 @@ describe("createMcpToolset", () => {
   it("closes an earlier connection when a later server fails", async () => {
     const good = track(await startMcpServer({ tools: [{ name: "t" }] }));
     const bad = track(await startMcpServer({ tools: [], failWith: 500 }));
-    const { createMcpToolset } = await boot();
 
     await expect(
       createMcpToolset([{ url: good.url }, { url: bad.url }]),
@@ -373,7 +350,6 @@ describe("createMcpToolset", () => {
   });
 
   it("rejects when the first server is unreachable", async () => {
-    const { createMcpToolset } = await boot();
     await expect(
       createMcpToolset([{ url: "http://127.0.0.1:1/mcp" }]),
     ).rejects.toThrow();
@@ -381,7 +357,6 @@ describe("createMcpToolset", () => {
 
   it("clears the definitions on close", async () => {
     const server = track(await startMcpServer({ tools: [{ name: "t" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     expect(toolset.definitions).toHaveLength(1);
@@ -396,7 +371,6 @@ describe("createMcpToolset", () => {
 
   it("passes the caller's client info to the handshake", async () => {
     const server = track(await startMcpServer({ tools: [{ name: "t" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, clientInfo: { name: "custom", version: "9.9.9" } },
@@ -413,7 +387,6 @@ describe("createMcpToolset", () => {
 
   it("defaults the client info when the caller omits it", async () => {
     const server = track(await startMcpServer({ tools: [{ name: "t" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     const init = server.bodies.find((b) => b.method === "initialize") as {
@@ -425,7 +398,6 @@ describe("createMcpToolset", () => {
 
   it("accepts a URL object as well as a string", async () => {
     const server = track(await startMcpServer({ tools: [{ name: "t" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: new URL(server.url) }]);
     expect(toolset.definitions).toHaveLength(1);
@@ -441,7 +413,6 @@ describe("createMcpToolset", () => {
         ],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, namespace: "web" },
@@ -460,7 +431,6 @@ describe("createMcpToolset", () => {
 
   it("carries the server policy onto every generated spec", async () => {
     const server = track(await startMcpServer({ tools: [{ name: "t" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       {
@@ -481,7 +451,6 @@ describe("createMcpToolset", () => {
         tools: [{ name: "do.thing", result: "done" }],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([
       { url: server.url, namespace: "ns" },
@@ -507,7 +476,6 @@ describe("createMcpToolset", () => {
         tools: [{ name: "stats", result: "ignored", structured: { total: 3 } }],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     const handler = toolset.specs[0].make({ userId: "u" });
@@ -524,7 +492,6 @@ describe("createMcpToolset", () => {
         tools: [{ name: "boom", result: "rate limited", isError: true }],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     const handler = toolset.specs[0].make({ userId: "u" });
@@ -533,9 +500,9 @@ describe("createMcpToolset", () => {
       {},
       { toolCallId: "c1", callIndex: 1, callTotal: 1 },
     );
-    expect(typeof result).toBe("string");
-    expect(JSON.parse(result as string)).toEqual({
-      error: { code: "MCP_TOOL_ERROR", message: "rate limited" },
+    expect(parseToolError(result)).toEqual({
+      code: "MCP_TOOL_ERROR",
+      message: "rate limited",
     });
     await toolset.close();
   });
@@ -544,7 +511,6 @@ describe("createMcpToolset", () => {
     const server = track(
       await startMcpServer({ tools: [{ name: "t" }], callFailWith: 500 }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     const handler = toolset.specs[0].make({ userId: "u" });
@@ -553,16 +519,12 @@ describe("createMcpToolset", () => {
       {},
       { toolCallId: "c1", callIndex: 1, callTotal: 1 },
     );
-    expect(typeof result).toBe("string");
-    expect(JSON.parse(result as string)).toMatchObject({
-      error: { code: "MCP_CALL_FAILED" },
-    });
+    expect(parseToolError(result).code).toBe("MCP_CALL_FAILED");
     await toolset.close();
   });
 
   it("rewrites the specs in place on refresh", async () => {
     const server = track(await startMcpServer({ tools: [{ name: "first" }] }));
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     const live = toolset.specs;
@@ -618,7 +580,6 @@ describe("createMcpToolset", () => {
         ],
       }),
     );
-    const { createMcpToolset } = await boot();
 
     const toolset = await createMcpToolset([{ url: server.url }]);
     const handler = toolset.specs[0].make({ userId: "u" });

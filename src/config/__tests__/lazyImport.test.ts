@@ -2,9 +2,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import OpenAI from "openai";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { offlineClient } from "~~/test/test-utils/config";
 import { libLogger } from "~~/test/test-utils/logger.js";
 
 /**
@@ -28,15 +28,15 @@ describe("lazy configuration resolution on package import", () => {
     // Importing the full public entry point before `configuration()` must not
     // throw "Configuration not initialized".
     const main = await import("~/main.js");
-    expect(typeof main.configuration).toBe("function");
-    expect(typeof main.getLeaseTtlMs).toBe("function");
+    // Lazy getters must throw until configuration() runs (proves nothing
+    // eagerly read or defaulted configuration at import time).
+    expect(() => main.getLeaseTtlMs()).toThrow(
+      "Configuration must be initialized via defineConfiguration() before access.",
+    );
 
     const dir = mkdtempSync(join(tmpdir(), "ai-lazy-import-"));
     tempDirs.push(dir);
-    const openAiConfig = new OpenAI({
-      apiKey: "test-key",
-      baseURL: "http://127.0.0.1:1/v1",
-    });
+    const openAiConfig = offlineClient();
 
     await main.configuration({
       db: join(dir, "lazy.sqlite"),

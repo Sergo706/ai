@@ -13,17 +13,31 @@ import { ensureJournal, makeResumer } from "./workflow";
 
 async function main(): Promise<void> {
   const env = readWorkerEnv();
+  const isSqlite = env.sqlitePath !== "";
 
-  const pool = new Pool({ connectionString: env.pgUrl, max: 4 });
-  const redis: Redis | "memory" = env.memoryStore
-    ? "memory"
-    : new Redis(env.redisUrl, {
-        maxRetriesPerRequest: 3,
-        lazyConnect: false,
-      });
+  let db: Pool | string;
+  if (isSqlite) {
+    db = env.sqlitePath;
+  } else {
+    const pool = new Pool({ connectionString: env.pgUrl, max: 4 });
+    pool.on("error", () => undefined);
+    db = pool;
+  }
+
+  let redis: Redis | "memory";
+  if (env.memoryStore) {
+    redis = "memory";
+  } else {
+    const client = new Redis(env.redisUrl, {
+      maxRetriesPerRequest: 3,
+      lazyConnect: false,
+    });
+    client.on("error", () => undefined);
+    redis = client;
+  }
 
   await configuration({
-    db: pool,
+    db,
     redis,
     openAiConfig: new OpenAI({
       apiKey: "worker",
@@ -43,7 +57,7 @@ async function main(): Promise<void> {
       heartbeatIntervalMs: env.heartbeatIntervalMs,
       recovery: {
         sweepIntervalMs: env.sweepIntervalMs,
-        maxAdoptPerSweep: 50,
+        maxAdoptPerSweep: env.maxAdoptPerSweep,
         maxResumeAttempts: env.maxResumeAttempts,
         unclaimedGraceMs: env.unclaimedGraceMs,
       },
@@ -53,12 +67,13 @@ async function main(): Promise<void> {
         ttlSeconds: 60,
         replayBatch: 500,
       },
-      registry: { retainFinishedMs: 60_000 },
+      registry: { retainFinishedMs: env.retainFinishedMs },
     },
   });
 
-  const state: WorkerState = { running: new Map() };
-  await ensureJournal();
+  const state: WorkerState = { running: new Map(), isSqlite };
+  await ensureJournal(isSqlite);
+
   if (env.hasRunner) {
     registerRunResumer(makeResumer(env.runnerName, state.running));
   }
@@ -68,8 +83,6 @@ async function main(): Promise<void> {
     server.listen(env.port, "127.0.0.1", resolve);
   });
   const address = server.address() as AddressInfo;
-
-  // The parent test process parses this line to learn the port and identity.
   process.stdout.write(
     `${JSON.stringify({
       ready: true,

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config.js";
 
@@ -194,7 +194,6 @@ describe("accessor guards before configuration", () => {
     // guards fire. `vi.resetModules()` plus a re-import is the only way to reach
     // the "not ready" branch after the setup file configured a database, and it
     // mirrors what `loadConfig` does for the rest of the suite.
-    const { vi } = await import("vitest");
     vi.resetModules();
     const fresh = await import("../../config/config.js");
 

@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { StoredEvent } from "../../types/Chat.js";
+import { sleep } from "~~/test/test-utils/async";
 import type { RunHandle } from "../types.js";
+import { makeRunHandle } from "~~/test/test-utils/runs";
+import type { StoredEvent } from "../../types/Chat.js";
 
 /**
  * `appendEvent` is the outbound Redis boundary. Mocking it lets the ordering
@@ -16,7 +18,7 @@ vi.mock("../eventStore", async (importOriginal) => ({
   appendEvent: appendEventMock,
 }));
 
-const {
+import {
   clearRuns,
   forgetRun,
   getRun,
@@ -26,7 +28,7 @@ const {
   pumpRun,
   registerRun,
   scheduleDisposal,
-} = await import("../runRegistry.js");
+} from "../runRegistry.js";
 
 /**
  * The registry is the only place a reader can attach to a detached run, so its
@@ -34,19 +36,7 @@ const {
  * and a run that is never forgotten leaks for the life of the process.
  */
 
-function handle(partial: Partial<RunHandle> = {}): RunHandle {
-  return {
-    id: "run-1",
-    kind: "workflow",
-    startedAt: Date.now(),
-    status: "running",
-    events: [],
-    eventIds: [],
-    controller: new AbortController(),
-    subscribers: new Set(),
-    ...partial,
-  };
-}
+const handle = makeRunHandle;
 
 beforeEach(() => {
   clearRuns();
@@ -251,9 +241,7 @@ describe("publish mirrors into Redis", () => {
     appendEventMock.mockImplementation(
       async (_runId: string, _eventId: string, event: unknown) => {
         // A slow first append is what would reorder a naive fire-and-forget loop.
-        await new Promise((resolve) => {
-          setTimeout(resolve, order.length === 0 ? 15 : 0);
-        });
+        await sleep(order.length === 0 ? 15 : 0);
         order.push((event as { type: string }).type);
       },
     );
@@ -272,9 +260,7 @@ describe("publish mirrors into Redis", () => {
   it("drives the queue per run, so one slow run does not stall another", async () => {
     appendEventMock.mockImplementation(async (runId) => {
       if (runId === "run-slow") {
-        await new Promise((resolve) => {
-          setTimeout(resolve, 20);
-        });
+        await sleep(20);
       }
     });
 
@@ -312,9 +298,7 @@ describe("publish mirrors into Redis", () => {
 
     publish(run, { type: "chunk", text: "x" });
 
-    await new Promise((resolve) => {
-      setTimeout(resolve, 10);
-    });
+    await sleep(10);
     expect(appendEventMock).toHaveBeenCalled();
   });
 });

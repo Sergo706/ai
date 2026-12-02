@@ -1,7 +1,7 @@
-import OpenAI from "openai";
+import type OpenAI from "openai";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { loadConfig } from "~~/test/test-utils/config";
+import { loadConfig, offlineClient } from "~~/test/test-utils/config";
 import { chatCompletion, createFakeLlm } from "~~/test/test-utils/llm";
 import { makeSpyLogger } from "~~/test/test-utils/logger";
 
@@ -32,10 +32,7 @@ const log = makeSpyLogger();
  * fake.
  */
 function stubOpenAi(create: (...args: never[]) => Promise<unknown>): OpenAI {
-  const client = new OpenAI({
-    apiKey: "test-key",
-    baseURL: "http://127.0.0.1:1/v1",
-  });
+  const client = offlineClient();
   Object.assign(client.chat.completions, { create });
   return client;
 }

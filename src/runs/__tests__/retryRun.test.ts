@@ -25,8 +25,8 @@ vi.mock("../../models/runLease.js", () => ({
   getLeaseTtlMs: () => 60_000,
 }));
 
-const { retryRun } = await import("../retryRun.js");
-const { getMaxResumeAttempts } = await import("../runRecovery.js");
+import { retryRun } from "../retryRun.js";
+import { getMaxResumeAttempts } from "../runRecovery.js";
 const MAX_RESUME_ATTEMPTS = getMaxResumeAttempts();
 
 function row(overrides: Partial<StoredRun> = {}): StoredRun {

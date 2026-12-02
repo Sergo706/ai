@@ -1,6 +1,5 @@
 import { vi } from "vitest";
-
-import type { LoggerSpies } from "./logger";
+import { makeSpyLogger as createSpyLogger, type LoggerSpies } from "./logger";
 import type {
   EvaluatorAdapter,
   EvaluatorInput,
@@ -12,15 +11,6 @@ import type {
   WorkflowExecutionContext,
 } from "../../src/agentic-loop/types";
 import { WorkflowState } from "../../src/agentic-loop/WorkflowState";
-
-/**
- * Fixtures shared by every `agentic-loop` test.
- *
- * The loop was built around adapters, so the honest way to test it is to supply
- * plain objects that stand in for the domain-specific implementations and let
- * the real phase classes drive them. Nothing here mocks a phase, a state
- * method or an evaluator decision: those are the logic under test.
- */
 
 /** A small budget set that makes every guard reachable in a few iterations. */
 export const testBudgets: WorkflowBudgets = {
@@ -53,24 +43,13 @@ export function makeState<TLocalItem = string, TExternalArtifact = string>(
  * at each call site.
  */
 export function makeLogger() {
-  return {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-    child: vi.fn(),
-  } as never;
+  return createSpyLogger().logger as never;
 }
 
 /** Logger variant that also exposes the spies for assertions. */
 export function makeSpyLogger(): { logger: never; spies: LoggerSpies } {
-  const logger = {
-    debug: vi.fn(),
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
-  };
-  return { logger: logger as never, spies: logger };
+  const { logger, spies } = createSpyLogger();
+  return { logger: logger as never, spies };
 }
 
 export function ctx(signal?: AbortSignal): WorkflowExecutionContext {

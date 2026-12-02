@@ -89,4 +89,11 @@ export interface UpdateRunArgs {
    * failure writes from clobbering a run that became live mid-sweep.
    */
   onlyIfStale?: boolean;
+  /**
+   * Minimum age in milliseconds (evaluated on the database clock) that the
+   * row's lease/start/finish timestamp must have reached before the update
+   * applies. When combined with `onlyIfStale`, enforces at least
+   * `Math.max(leaseTtlMs, onlyIfOlderThanMs)`.
+   */
+  onlyIfOlderThanMs?: number;
 }

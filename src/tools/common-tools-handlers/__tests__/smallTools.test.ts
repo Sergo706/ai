@@ -1,26 +1,29 @@
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
-
-import type OpenAI from "openai";
+import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
-
+import { aiClients, getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
 import { toVec } from "~/db/utils.js";
-import { calculateCosineSimilarity } from "~/utils/vectorMath.js";
+import { calculator } from "~/tools/common-tools-handlers/calculator.js";
+import { getDocument } from "~/tools/common-tools-handlers/getDocument.js";
+import { listDocuments } from "~/tools/common-tools-handlers/listDocuments.js";
+import { searchDb } from "~/tools/common-tools-handlers/searchDb.js";
+import type { ToolExecutionContext } from "~/types/ToolExecutionTypes.js";
 import {
   DEFAULT_CHECKPOINT_VERSION,
   checkpoint,
-  restore,
   parseCheckpoint,
+  restore,
 } from "~/runs/checkpoint/index.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
+import { calculateCosineSimilarity } from "~/utils/vectorMath.js";
+import { loadConfig } from "~~/test/test-utils/config";
+import { truncateAll } from "~~/test/test-utils/services";
 import { libLogger } from "~~/test/test-utils/logger";
 import {
   embeddingFake,
   embeddingVector,
   installEmbeddingFake,
-  offlineClient,
 } from "~~/test/test-utils/streamLlm";
-import { ToolExecutionContext } from "~~/src/types/ToolExecutionTypes";
+import { parseToolError } from "~~/test/test-utils/tools";
 
 /**
  * Small pure helpers plus the three document-oriented tool handlers.
@@ -34,44 +37,7 @@ import { ToolExecutionContext } from "~~/src/types/ToolExecutionTypes";
 
 const DIMENSIONS = 8;
 
-interface Tools {
-  calculator: typeof import("~/tools/common-tools-handlers/calculator.js").calculator;
-  searchDb: typeof import("~/tools/common-tools-handlers/searchDb.js").searchDb;
-  getDocument: typeof import("~/tools/common-tools-handlers/getDocument.js").getDocument;
-  listDocuments: typeof import("~/tools/common-tools-handlers/listDocuments.js").listDocuments;
-}
-
-interface Harness {
-  env: LoadedConfig;
-  db: Kysely<Database>;
-  tools: Tools;
-  fake: ReturnType<typeof embeddingFake>;
-}
-
-async function boot(): Promise<Harness> {
-  const client: OpenAI = offlineClient();
-  const fake = embeddingFake(DIMENSIONS);
-  installEmbeddingFake(client, fake);
-  const env = await loadConfig({
-    logger: libLogger,
-    dimensions: DIMENSIONS,
-    overrides: {
-      embeddingConfig: {
-        client,
-        dimensions: DIMENSIONS,
-        matchingModel: "test-matching",
-        retrievalModel: "test-retrieval",
-      },
-    },
-  });
-  const tools: Tools = {
-    ...(await import("~/tools/common-tools-handlers/calculator.js")),
-    ...(await import("~/tools/common-tools-handlers/searchDb.js")),
-    ...(await import("~/tools/common-tools-handlers/getDocument.js")),
-    ...(await import("~/tools/common-tools-handlers/listDocuments.js")),
-  };
-  return { env, db: env.mod.getDb(), tools, fake };
-}
+const tools = { calculator, searchDb, getDocument, listDocuments };
 
 async function seedDocument(
   db: Kysely<Database>,
@@ -116,30 +82,19 @@ async function seedDocument(
  * results to the model verbatim, so the only stable way to assert one is to
  * parse it.
  */
-function toolErrorOf(result: unknown): { code: string; message: string } {
-  expect(typeof result).toBe("string");
-  const parsed = JSON.parse(result as string) as {
-    error: { code: string; message: string };
-  };
-  return parsed.error;
-}
+const toolErrorOf = parseToolError;
 
-let harness: Harness;
-
-/** The context every handler receives; these tools only read their arguments. */
+let db: Kysely<Database>;
 const ctx: ToolExecutionContext = {
   toolCallId: "call-1",
   callIndex: 1,
   callTotal: 1,
 };
 
-beforeAll(async () => {
-  harness = await boot();
-});
-
 beforeEach(async () => {
-  await harness.env.truncate();
-  harness.fake.inputs.length = 0;
+  db = getDb();
+  await truncateAll(db, "sqlite");
+  installEmbeddingFake(aiClients("embedding"), embeddingFake(DIMENSIONS));
 });
 
 describe("vectorMath.calculateCosineSimilarity", () => {
@@ -276,19 +231,19 @@ describe("checkpoint helpers", () => {
 
 describe("calculator tool", () => {
   it("evaluates an arithmetic expression", async () => {
-    const handler = harness.tools.calculator();
+    const handler = tools.calculator();
 
     expect(await handler({ expression: "2 + 2" }, ctx)).toBe("4");
   });
 
   it("handles precedence and parentheses", async () => {
-    const handler = harness.tools.calculator();
+    const handler = tools.calculator();
 
     expect(await handler({ expression: "(2 + 3) * 4" }, ctx)).toBe("20");
   });
 
   it("rejects a non-string expression", async () => {
-    const handler = harness.tools.calculator();
+    const handler = tools.calculator();
 
     expect(toolErrorOf(await handler({ expression: 42 }, ctx))).toEqual({
       code: "INVALID_EXPRESSION",
@@ -297,7 +252,7 @@ describe("calculator tool", () => {
   });
 
   it("reports a math failure instead of throwing", async () => {
-    const handler = harness.tools.calculator();
+    const handler = tools.calculator();
 
     const result = await handler({ expression: "2 +* 3" }, ctx);
 
@@ -308,7 +263,6 @@ describe("calculator tool", () => {
 
 describe("searchDb tool", () => {
   it("maps database rows onto the tool's result shape", async () => {
-    const { db, tools } = harness;
     const query = "indexed question";
     const vector = embeddingVector(query, DIMENSIONS);
     await seedDocument(db, {
@@ -341,7 +295,7 @@ describe("searchDb tool", () => {
   });
 
   it("returns an empty result list rather than an error on a miss", async () => {
-    const result = await harness.tools.searchDb()(
+    const result = await tools.searchDb()(
       {
         query: "nothing indexed",
         limit: 5,
@@ -355,7 +309,7 @@ describe("searchDb tool", () => {
   });
 
   it("reports a validation failure for a bad argument", async () => {
-    const result = await harness.tools.searchDb()({ query: "q" }, ctx);
+    const result = await tools.searchDb()({ query: "q" }, ctx);
 
     expect(toolErrorOf(result).code).toBe("VALIDATION_ERROR");
     // The issues are serialised into the message so the model can self-correct.
@@ -365,7 +319,6 @@ describe("searchDb tool", () => {
   });
 
   it("reports a search failure instead of throwing", async () => {
-    const { tools } = harness;
     // A limit the model rejects as out of range surfaces as a tool error.
     const result = await tools.searchDb()(
       {
@@ -384,7 +337,6 @@ describe("searchDb tool", () => {
   });
 
   it("scopes searchDb results to userId when provided and searches all documents when omitted", async () => {
-    const { db, tools } = harness;
     const query = "quarterly numbers";
     const vector = embeddingVector(query, DIMENSIONS);
     await seedDocument(db, {
@@ -417,7 +369,7 @@ describe("searchDb tool", () => {
 
 describe("listDocuments tool", () => {
   it("returns an empty page when the user has no documents", async () => {
-    const result = await harness.tools.listDocuments("u-1")({}, ctx);
+    const result = await tools.listDocuments("u-1")({}, ctx);
 
     expect(result).toStrictEqual({
       documents: [],
@@ -429,7 +381,6 @@ describe("listDocuments tool", () => {
   });
 
   it("lists only the caller's documents newest-first with chunkCount and bounded preview", async () => {
-    const { db, tools } = harness;
     const olderId = await seedDocument(db, {
       title: "Older report",
       rawContent: "First\n\n   line   with   extra spaces",
@@ -493,7 +444,6 @@ describe("listDocuments tool", () => {
   });
 
   it("paginates with limit and offset and reports hasMore accurately", async () => {
-    const { db, tools } = harness;
     const ids: number[] = [];
     for (let i = 1; i <= 5; i += 1) {
       ids.push(
@@ -555,7 +505,6 @@ describe("listDocuments tool", () => {
   });
 
   it("respects custom defaultLimit, maxLimit, and previewChars options", async () => {
-    const { db, tools } = harness;
     await seedDocument(db, {
       title: "First",
       rawContent: "Hidden body",
@@ -593,7 +542,6 @@ describe("listDocuments tool", () => {
   });
 
   it("rejects out-of-range or non-integer pagination arguments", async () => {
-    const { tools } = harness;
     for (const invalid of [
       { limit: 0 },
       { limit: 101 },
@@ -608,23 +556,25 @@ describe("listDocuments tool", () => {
   });
 
   it("reports LIST_DOCUMENTS_FAILED when the query throws", async () => {
-    const isolated = await boot();
+    const isolatedEnv = await loadConfig({ logger: libLogger });
     try {
-      await isolated.db.schema.dropTable("documents").execute();
-      const result = await isolated.tools.listDocuments("u-1")({}, ctx);
+      const isolatedDb = isolatedEnv.mod.getDb();
+      const { listDocuments: isolatedListDocuments } =
+        await import("~/tools/common-tools-handlers/listDocuments.js");
+      await isolatedDb.schema.dropTable("documents").execute();
+      const result = await isolatedListDocuments("u-1")({}, ctx);
       expect(toolErrorOf(result)).toEqual({
         code: "LIST_DOCUMENTS_FAILED",
         message: "Unable to list documents.",
       });
     } finally {
-      await isolated.env.cleanup();
+      await isolatedEnv.cleanup();
     }
   });
 });
 
 describe("getDocument tool", () => {
   it("returns the document body when no chunk window is asked for", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db, {
       title: "titled",
       rawContent: "the whole body",
@@ -642,7 +592,6 @@ describe("getDocument tool", () => {
   });
 
   it("reports NOT_FOUND for another user's document", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db, { userId: "u-2" });
 
     expect(
@@ -654,7 +603,6 @@ describe("getDocument tool", () => {
   });
 
   it("requires chunkStart and chunkEnd together", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db);
 
     const result = await tools.getDocument("u-1")(
@@ -669,7 +617,6 @@ describe("getDocument tool", () => {
   });
 
   it("rejects a chunkEnd before the chunkStart", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db);
 
     const result = await tools.getDocument("u-1")(
@@ -685,7 +632,6 @@ describe("getDocument tool", () => {
   });
 
   it("rejects a window wider than the per-read ceiling", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db);
 
     // Ten chunks is the ceiling, so a range spanning eleven is refused.
@@ -702,7 +648,6 @@ describe("getDocument tool", () => {
   });
 
   it("accepts a window exactly at the ceiling", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db, {
       chunks: Array.from({ length: 10 }, (_, index) => ({
         index,
@@ -725,16 +670,12 @@ describe("getDocument tool", () => {
   });
 
   it("reports a validation failure for a non-numeric id", async () => {
-    const result = await harness.tools.getDocument("u-1")(
-      { documentId: "one" },
-      ctx,
-    );
+    const result = await tools.getDocument("u-1")({ documentId: "one" }, ctx);
 
     expect(toolErrorOf(result).code).toBe("VALIDATION_ERROR");
   });
 
   it("forwards custom token ceilings to the reader", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db, { rawContent: "y".repeat(200) });
 
     const result = await tools.getDocument("u-1", {
@@ -748,7 +689,6 @@ describe("getDocument tool", () => {
   });
 
   it("reports DOCUMENT_FAILED when the read itself throws", async () => {
-    const { db, tools } = harness;
     const documentId = await seedDocument(db);
 
     // Dropping the table mid-flight makes the read throw a real error rather

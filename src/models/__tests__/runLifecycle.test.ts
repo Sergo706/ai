@@ -1,11 +1,25 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterAll,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 
 import type { Kysely } from "kysely";
 
-import type { Database, RunKind, RunStatus } from "~/db/schema.js";
-import { fromJson, toJson } from "~/db/utils.js";
+import type { Database } from "~/db/schema.js";
+import { fromJson } from "~/db/utils.js";
 import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
-import { libLog, libLogger } from "~~/test/test-utils/logger";
+import {
+  insertConversation,
+  readRun,
+  seedRun,
+} from "~~/test/test-utils/dbFixtures";
+import { libLog, libLogger, makeSpyLogger } from "~~/test/test-utils/logger";
+import { longAgo } from "~~/test/test-utils/runs";
 
 /**
  * The run lifecycle: create, claim, heartbeat, checkpoint, finish, release and
@@ -52,54 +66,6 @@ async function boot(
   return { env, db: env.mod.getDb(), lease, runs, checkpoints };
 }
 
-async function seedRun(
-  db: Kysely<Database>,
-  args: {
-    id: string;
-    status?: RunStatus;
-    owner?: string | null;
-    claimedAt?: string | null;
-    startedAt?: string;
-    finishedAt?: string | null;
-    checkpoint?: unknown;
-    kind?: RunKind;
-    conversationId?: number | null;
-    userId?: string | null;
-    error?: string | null;
-  },
-): Promise<void> {
-  await db
-    .insertInto("runs")
-    .values({
-      id: args.id,
-      kind: args.kind ?? "workflow",
-      query: "q",
-      status: args.status ?? "running",
-      owner: args.owner ?? null,
-      claimed_at: args.claimedAt ?? null,
-      started_at: args.startedAt ?? new Date().toISOString(),
-      finished_at: args.finishedAt ?? null,
-      checkpoint: toJson(args.checkpoint ?? null),
-      conversation_id: args.conversationId ?? null,
-      user_id: args.userId ?? null,
-      error: args.error ?? null,
-    })
-    .execute();
-}
-
-async function readRun(db: Kysely<Database>, id: string) {
-  return await db
-    .selectFrom("runs")
-    .selectAll()
-    .where("id", "=", id)
-    .executeTakeFirstOrThrow();
-}
-
-/** A timestamp far enough in the past to count as a dead lease. */
-function longAgo(ms = 60_000): string {
-  return new Date(Date.now() - ms).toISOString();
-}
-
 let harness: Harness;
 
 beforeAll(async () => {
@@ -108,6 +74,10 @@ beforeAll(async () => {
 
 beforeEach(async () => {
   await harness.env.truncate();
+});
+
+afterAll(async () => {
+  await harness.env.cleanup();
 });
 
 describe("createRun", () => {
@@ -154,7 +124,9 @@ describe("updateRun", () => {
 
     const row = await readRun(db, "run-1");
     // Regression guard: `new Date()` here threw on sqlite.
-    expect(typeof row.finished_at).toBe("string");
+    expect(row.finished_at).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/,
+    );
     expect(new Date(row.finished_at as string).toISOString()).toBe(
       row.finished_at,
     );
@@ -195,11 +167,7 @@ describe("run lookups", () => {
 
   it("pages a conversation's runs newest first", async () => {
     const { db, runs } = harness;
-    const conversationId = await db
-      .insertInto("conversations")
-      .values({ user_id: "u-1" })
-      .returning("id")
-      .executeTakeFirstOrThrow();
+    const conversationId = { id: await insertConversation(db) };
     await seedRun(db, {
       id: "old",
       conversationId: conversationId.id,
@@ -218,11 +186,7 @@ describe("run lookups", () => {
 
   it("finds the latest resumable run of a conversation", async () => {
     const { db, runs } = harness;
-    const conversationId = await db
-      .insertInto("conversations")
-      .values({ user_id: "u-1" })
-      .returning("id")
-      .executeTakeFirstOrThrow();
+    const conversationId = { id: await insertConversation(db) };
     await seedRun(db, {
       id: "finished",
       status: "finished",
@@ -252,11 +216,7 @@ describe("run lookups", () => {
 
   it("honours the userId filter on a resumable lookup", async () => {
     const { db, runs } = harness;
-    const conversationId = await db
-      .insertInto("conversations")
-      .values({ user_id: "u-1" })
-      .returning("id")
-      .executeTakeFirstOrThrow();
+    const conversationId = { id: await insertConversation(db) };
     await seedRun(db, {
       id: "theirs",
       status: "interrupted",
@@ -274,11 +234,7 @@ describe("run lookups", () => {
 
   it("returns null when no run is resumable", async () => {
     const { db, runs } = harness;
-    const conversationId = await db
-      .insertInto("conversations")
-      .values({ user_id: "u-1" })
-      .returning("id")
-      .executeTakeFirstOrThrow();
+    const conversationId = { id: await insertConversation(db) };
     await seedRun(db, {
       id: "done",
       status: "finished",
@@ -930,7 +886,7 @@ describe("startLeaseHeartbeat", () => {
     const { db, lease } = harness;
     await seedRun(db, { id: "run-1", owner: lease.INSTANCE_ID });
     const states: string[] = [];
-    const log = { warn: vi.fn(), debug: vi.fn() };
+    const { logger: log, spies } = makeSpyLogger();
 
     const stop = lease.startLeaseHeartbeat(
       "run-1",
@@ -951,7 +907,7 @@ describe("startLeaseHeartbeat", () => {
       { timeout: 5_000 },
     );
 
-    expect(log.debug).toHaveBeenCalledWith(
+    expect(spies.debug).toHaveBeenCalledWith(
       { runId: "run-1" },
       "[runs] Abort requested from another replica; stopping",
     );
@@ -965,12 +921,12 @@ describe("startLeaseHeartbeat", () => {
       owner: "other-host:1:abc",
       claimedAt: new Date().toISOString(),
     });
-    const log = { warn: vi.fn(), debug: vi.fn() };
+    const { logger: log, spies } = makeSpyLogger();
 
     const stop = lease.startLeaseHeartbeat("run-1", () => undefined, log);
     await vi.waitFor(
       () => {
-        expect(log.warn).toHaveBeenCalledWith(
+        expect(spies.warn).toHaveBeenCalledWith(
           { runId: "run-1" },
           "[runs] Lease lost; another replica took over",
         );
@@ -984,13 +940,13 @@ describe("startLeaseHeartbeat", () => {
   it("logs a warning when the row disappears", async () => {
     const { db, lease } = harness;
     await seedRun(db, { id: "run-1", owner: lease.INSTANCE_ID });
-    const log = { warn: vi.fn(), debug: vi.fn() };
+    const { logger: log, spies } = makeSpyLogger();
     const stop = lease.startLeaseHeartbeat("run-1", () => undefined, log);
     await db.deleteFrom("runs").where("id", "=", "run-1").execute();
 
     await vi.waitFor(
       () => {
-        expect(log.warn).toHaveBeenCalledWith(
+        expect(spies.warn).toHaveBeenCalledWith(
           { runId: "run-1" },
           "[runs] Run row disappeared; stopping",
         );
@@ -1004,7 +960,7 @@ describe("startLeaseHeartbeat", () => {
   it("logs a warning when the heartbeat itself throws", async () => {
     const { db, lease } = harness;
     await seedRun(db, { id: "run-1", owner: lease.INSTANCE_ID });
-    const log = { warn: vi.fn(), debug: vi.fn() };
+    const { logger: log, spies } = makeSpyLogger();
     const spy = vi.spyOn(db, "updateTable").mockImplementation(() => {
       throw new Error("connection reset");
     });
@@ -1012,7 +968,7 @@ describe("startLeaseHeartbeat", () => {
     const stop = lease.startLeaseHeartbeat("run-1", () => undefined, log);
     await vi.waitFor(
       () => {
-        expect(log.warn).toHaveBeenCalledWith(
+        expect(spies.warn).toHaveBeenCalledWith(
           { err: expect.anything(), runId: "run-1" },
           "[runs] Heartbeat failed",
         );

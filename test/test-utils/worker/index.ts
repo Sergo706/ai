@@ -1,6 +1,7 @@
 export { spawnWorker } from "./spawn";
 export type {
   JournalRow,
+  LocalPublishResult,
   PersistChatRunBody,
   RetryOutcome,
   StartRunBody,
@@ -9,5 +10,6 @@ export type {
   WorkerApi,
   WorkerEventPage,
   WorkerHealth,
+  WorkerMetrics,
   WorkerOptions,
 } from "./types";

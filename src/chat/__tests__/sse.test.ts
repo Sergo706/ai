@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { sleep } from "~~/test/test-utils/async";
+import { drainSseBlocks as drain } from "~~/test/test-utils/stream";
 import {
   frame,
   runProgressFrames,
@@ -16,26 +18,6 @@ import {
 const RESEARCH_WORKFLOW = "deepResearch";
 const PRODUCT_WORKFLOW = "productResearch";
 const AGENTIC_TEAM_WORKFLOW = "agenticTeam";
-
-async function drain(stream: ReadableStream<Uint8Array>): Promise<string[]> {
-  const reader = stream.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  const frames: string[] = [];
-
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-  }
-  buffer += decoder.decode();
-
-  for (const block of buffer.split("\n\n")) {
-    if (block.trim() === "") continue;
-    frames.push(block);
-  }
-  return frames;
-}
 
 function payload(
   frameText: string,
@@ -325,7 +307,7 @@ describe("workflowStream", () => {
             url: `https://example.com/${String(i)}`,
           });
           emitted++;
-          await new Promise((resolve) => setTimeout(resolve, 1));
+          await sleep(1);
         }
         return { type: "research_result" };
       },
@@ -335,7 +317,7 @@ describe("workflowStream", () => {
     // The cancellation is what a browser does when the tab closes mid-run.
     await reader.cancel();
 
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await sleep(50);
 
     // The loop keeps going -- that is the run's business -- but the encoder must
     // not be asked to write into a closed controller. Getting here without an
@@ -350,8 +332,7 @@ describe("workflowStream", () => {
       execute: async () => {
         // Nothing is emitted, so the only writer is the heartbeat itself. That
         // is the one that discovers the cancellation first.
-        while (!released)
-          await new Promise((resolve) => setTimeout(resolve, 1));
+        while (!released) await sleep(1);
         return { type: "research_result" };
       },
     });
@@ -363,7 +344,7 @@ describe("workflowStream", () => {
 
     // The interval keeps firing after the cancel, so the heartbeat's own catch
     // is what has to notice. Surviving to here without a throw is the point.
-    await new Promise((resolve) => setTimeout(resolve, 40));
+    await sleep(40);
     expect(released).toBe(true);
   });
 });

@@ -99,6 +99,8 @@ export interface RunHandle {
    * or another replica.
    */
   eventIds: string[];
+  /** Number of oldest entries evicted from `events`/`eventIds` by ring-buffer trimming. */
+  trimmed?: number;
   /** The id the next append will be minted from. */
   lastMintedId?: string;
   /** Aborts the provider call in flight and any later one. */

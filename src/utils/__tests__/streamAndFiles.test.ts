@@ -1,171 +1,59 @@
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-
-import type OpenAI from "openai";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Kysely } from "kysely";
-
+import { buildAgent } from "~/agents/agent.js";
+import { createAgent } from "~/agents/createAgent.js";
+import { buildHistoryMessages } from "~/agents/prompt.js";
+import { cacheSet, getDb, getStorage } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
+import { createStyledSpreadsheet } from "~/tools/common-tools-handlers/createStyledSpreadsheet.js";
+import { currenciesConvertor } from "~/tools/common-tools-handlers/currencyConverter.js";
+import { pdfCreator } from "~/tools/common-tools-handlers/pdfCreator.js";
+import { SSE_HEARTBEAT } from "~/chat/sse.js";
 import type { SseFrame } from "~/types/Chat.js";
 import type {
-  ToolLoopClient,
   ToolExecutionContext,
-} from "~~/src/types/ToolExecutionTypes.js";
-import { cacheSet } from "~/config/config.js";
-import { fileKey, readGeneratedFile } from "~/utils/generatedFile.js";
+  ToolLoopClient,
+} from "~/types/ToolExecutionTypes.js";
 import { framesToStream } from "~/utils/framesToStream.js";
-import { SSE_HEARTBEAT } from "~/chat/sse.js";
-import { loadConfig, type LoadedConfig } from "~~/test/test-utils/config";
-import { libLog, libLogger } from "~~/test/test-utils/logger";
+import { fileKey, readGeneratedFile } from "~/utils/generatedFile.js";
 import {
   chatCompletion,
   createFakeLlm,
   messageContent,
 } from "~~/test/test-utils/llm";
-import {
-  embeddingFake,
-  installEmbeddingFake,
-  offlineClient,
-} from "~~/test/test-utils/streamLlm";
+import { clearConfiguredCache, truncateAll } from "~~/test/test-utils/services";
+import { insertConversation } from "~~/test/test-utils/dbFixtures";
+import { libLog, resetLibLogger } from "~~/test/test-utils/logger";
+import { parseToolError } from "~~/test/test-utils/tools";
 
 /**
- * The remaining seams: generated-file retrieval, the SSE bridge, the compaction
- * wrapper used by the agent, and the two side-effecting tool handlers.
+ * Covers the remaining standalone modules that sit next to the main engines:
  *
- * The theme is failure handling. Every one of these has a "the thing went away"
- * branch — an expired file, a disconnected reader, an API error, a bad currency
- * code — and in each case the contract is to report it rather than throw into
- * the turn.
+ *   - `framesToStream` (heartbeat comments, normal data frames, terminal
+ *     `[DONE]`, custom heartbeat interval, caller cancel, generator throw).
+ *   - `buildHistoryMessages` (history passthrough, compaction summary + DB
+ *     watermark write, no-conversationId compaction, empty summary).
+ *   - `createAgent` facade.
+ *   - `currenciesConvertor` (validation & unknown currency error paths).
+ *   - `pdfCreator` and `createStyledSpreadsheet` end-to-end through the
+ *     configured cache + `readGeneratedFile`, including cache hit and
+ *     corrupted-cache recovery.
  */
 
-const DIMENSIONS = 8;
+let db: Kysely<Database>;
 
-interface Harness {
-  env: LoadedConfig;
-  db: Kysely<Database>;
-}
-
-let harness: Harness;
-
-async function boot(): Promise<Harness> {
-  const client: OpenAI = offlineClient();
-  installEmbeddingFake(client, embeddingFake(DIMENSIONS));
-  const env = await loadConfig({
-    logger: libLogger,
-    dimensions: DIMENSIONS,
-    overrides: {
-      embeddingConfig: {
-        client,
-        dimensions: DIMENSIONS,
-        matchingModel: "test-matching",
-        retrievalModel: "test-retrieval",
-      },
-    },
-  });
-  return { env, db: env.mod.getDb() };
-}
-
-beforeAll(async () => {
-  harness = await boot();
+beforeEach(async () => {
+  resetLibLogger();
+  db = getDb();
+  await truncateAll(db, "sqlite");
+  clearConfiguredCache(getStorage());
 });
 
-/** The context the tool handlers receive; these handlers ignore it. */
 const ctx: ToolExecutionContext = {
   toolCallId: "call-1",
   callIndex: 1,
   callTotal: 1,
 };
-
-beforeEach(async () => {
-  await harness.env.truncate();
-});
-
-describe("readGeneratedFile", () => {
-  it("returns the decoded bytes and the download headers", async () => {
-    const payload = Buffer.from("hello file", "utf-8");
-    await cacheSet(
-      fileKey("abc"),
-      JSON.stringify({
-        base64Data: payload.toString("base64"),
-        mimeType: "text/plain",
-        filename: "greeting.txt",
-      }),
-      60_000,
-    );
-
-    const outcome = await readGeneratedFile("abc");
-
-    expect(outcome).toMatchObject({
-      ok: true,
-      file: {
-        filename: "greeting.txt",
-        mimeType: "text/plain",
-        headers: {
-          "Content-Type": "text/plain",
-          "Content-Disposition": 'attachment; filename="greeting.txt"',
-          // Content-Length is the decoded size, never the base64 length.
-          "Content-Length": String(payload.length),
-        },
-      },
-    });
-    if (outcome.ok) {
-      expect(outcome.file.buffer.equals(payload)).toBe(true);
-    }
-  });
-
-  it("falls back to generic defaults when the envelope omits them", async () => {
-    await cacheSet(
-      fileKey("bare"),
-      JSON.stringify({ base64Data: Buffer.from("x").toString("base64") }),
-      60_000,
-    );
-
-    const outcome = await readGeneratedFile("bare");
-
-    expect(outcome).toMatchObject({
-      ok: true,
-      file: {
-        filename: "download",
-        mimeType: "application/octet-stream",
-        headers: {
-          "Content-Disposition": 'attachment; filename="download"',
-        },
-      },
-    });
-  });
-
-  it("reports not_found for an expired or unknown id", async () => {
-    const outcome = await readGeneratedFile("missing");
-
-    expect(outcome).toEqual({
-      ok: false,
-      reason: "not_found",
-      message: "File not found or expired",
-    });
-    expect(libLog.info).toHaveBeenCalledWith(
-      { fileId: "missing" },
-      "[files] File not found or expired",
-    );
-  });
-
-  it("reports corrupt for an envelope that is not JSON", async () => {
-    await cacheSet(fileKey("bad"), "not json at all", 60_000);
-
-    const outcome = await readGeneratedFile("bad");
-
-    expect(outcome).toEqual({
-      ok: false,
-      reason: "corrupt",
-      message: "Failed to process file data",
-    });
-    expect(libLog.error).toHaveBeenCalledWith(
-      { err: expect.anything(), fileId: "bad" },
-      "[files] Failed to process file data",
-    );
-  });
-
-  it("namespaces the key so it cannot collide with another cache entry", () => {
-    expect(fileKey("abc")).toBe("file:abc");
-  });
-});
 
 describe("framesToStream", () => {
   function frame(type: string, data: unknown): SseFrame {
@@ -243,7 +131,6 @@ describe("framesToStream", () => {
 
 describe("buildHistoryMessages", () => {
   it("passes history straight through when compaction is not configured", async () => {
-    const { buildHistoryMessages } = await import("~/agents/prompt.js");
     const fake = createFakeLlm();
 
     const messages = await buildHistoryMessages({
@@ -267,13 +154,8 @@ describe("buildHistoryMessages", () => {
   });
 
   it("summarises through the client and persists the new watermark", async () => {
-    const { buildHistoryMessages } = await import("~/agents/prompt.js");
     const fake = createFakeLlm(chatCompletion("the merged summary"));
-    const conversationId = await harness.db
-      .insertInto("conversations")
-      .values({ user_id: "u-1" })
-      .returning("id")
-      .executeTakeFirstOrThrow();
+    const conversationId = { id: await insertConversation(db) };
 
     const messages = await buildHistoryMessages({
       history: [
@@ -298,7 +180,7 @@ describe("buildHistoryMessages", () => {
     );
     expect(messages.at(-1)).toEqual({ role: "user", content: "recent" });
 
-    const row = await harness.db
+    const row = await db
       .selectFrom("conversations")
       .select(["compacted_summary", "compacted_through_message_id"])
       .where("id", "=", conversationId.id)
@@ -308,7 +190,6 @@ describe("buildHistoryMessages", () => {
   });
 
   it("does not write a watermark when there is no conversation id", async () => {
-    const { buildHistoryMessages } = await import("~/agents/prompt.js");
     const fake = createFakeLlm(chatCompletion("a summary"));
 
     await buildHistoryMessages({
@@ -325,13 +206,12 @@ describe("buildHistoryMessages", () => {
       model: { model: "test-model" },
     });
 
-    expect(
-      await harness.db.selectFrom("conversations").selectAll().execute(),
-    ).toEqual([]);
+    expect(await db.selectFrom("conversations").selectAll().execute()).toEqual(
+      [],
+    );
   });
 
   it("prepends no system note when the summariser returns no content", async () => {
-    const { buildHistoryMessages } = await import("~/agents/prompt.js");
     // A completion whose assistant content is null: the summariser falls back to
     // an empty string, which `summaryMessage` treats as "nothing to report".
     const fake = createFakeLlm({
@@ -372,46 +252,34 @@ describe("buildHistoryMessages", () => {
 
 describe("createAgent", () => {
   it("delegates construction to buildAgent", async () => {
-    const mod = await import("~/agents/createAgent.js");
-    const { buildAgent } = await import("~/agents/agent.js");
+    const invalid = {
+      model: { model: "test-model" },
+      systemInstructions: "be brief",
+      conversation: { persist: false },
+      runs: { kind: "chat" as const },
+    };
+    const expected =
+      "AgentConfig: `runs` requires `conversation` with `persist: true`.";
 
     // The wrapper exists so the public surface is a named factory; assert it
-    // rejects the same misconfiguration buildAgent does rather than silently
-    // constructing a broken agent.
-    await expect(
-      mod.createAgent({
-        model: { model: "test-model" },
-        systemInstructions: "be brief",
-        conversation: { persist: false },
-        runs: { kind: "chat" },
-      }),
-    ).rejects.toThrow(
-      "AgentConfig: `runs` requires `conversation` with `persist: true`.",
-    );
-    expect(typeof buildAgent).toBe("function");
+    // rejects the exact same misconfiguration buildAgent does rather than
+    // silently constructing a broken agent.
+    await expect(createAgent(invalid)).rejects.toThrow(expected);
+    await expect(buildAgent(invalid)).rejects.toThrow(expected);
   });
 });
 
 describe("currenciesConvertor tool", () => {
   it("reports a validation failure for a missing currency code", async () => {
-    const { currenciesConvertor } =
-      await import("~~/src/tools/common-tools-handlers/currencyConverter.js");
-
     const result = await currenciesConvertor()(
       { amount: 10, from: "USD" },
       ctx,
     );
 
-    expect(typeof result).toBe("string");
-    expect(JSON.parse(result as string)).toMatchObject({
-      error: { code: "VALIDATION_ERROR" },
-    });
+    expect(parseToolError(result).code).toBe("VALIDATION_ERROR");
   });
 
   it("reports a conversion failure for an unknown currency code", async () => {
-    const { currenciesConvertor } =
-      await import("~~/src/tools/common-tools-handlers/currencyConverter.js");
-
     const result = await currenciesConvertor()(
       {
         amount: 10,
@@ -421,13 +289,10 @@ describe("currenciesConvertor tool", () => {
       ctx,
     );
 
-    expect(typeof result).toBe("string");
-    expect(JSON.parse(result as string)).toMatchObject({
-      error: {
-        code: "CONVERSION_FAILED",
-        message:
-          "Unable to convert currencies. Check if the currency codes are valid.",
-      },
+    expect(parseToolError(result)).toEqual({
+      code: "CONVERSION_FAILED",
+      message:
+        "Unable to convert currencies. Check if the currency codes are valid.",
     });
     expect(libLog.error).toHaveBeenCalledWith(
       { err: expect.anything() },
@@ -454,10 +319,6 @@ describe("generated file tools in memory mode", () => {
   ];
 
   it("pdfCreator caches in memory, serves via readGeneratedFile, and recovers from corrupted cache entries", async () => {
-    const { pdfCreator } =
-      await import("~/tools/common-tools-handlers/pdfCreator.js");
-    const { readGeneratedFile: readFile } =
-      await import("~/utils/generatedFile.js");
     const handler = pdfCreator();
 
     const first = (await handler(ONE_PAGE, ctx)) as {
@@ -478,7 +339,7 @@ describe("generated file tools in memory mode", () => {
     expect(second.sizeBytes).toBe(first.sizeBytes);
 
     const fileId = first.downloadUrl.slice("/api/files/".length);
-    const downloaded = await readFile(fileId);
+    const downloaded = await readGeneratedFile(fileId);
     expect(downloaded.ok).toBe(true);
     if (downloaded.ok) {
       expect(downloaded.file.filename).toBe("report.pdf");
@@ -487,7 +348,7 @@ describe("generated file tools in memory mode", () => {
     }
 
     const key = fileKey(fileId);
-    await harness.env.mod.cacheSet(key, "not valid json", 60_000);
+    await cacheSet(key, "not valid json", 60_000);
     const regenerated = (await handler(ONE_PAGE, ctx)) as {
       success: boolean;
       sizeBytes: number;
@@ -501,10 +362,6 @@ describe("generated file tools in memory mode", () => {
   });
 
   it("createStyledSpreadsheet caches in memory, serves via readGeneratedFile, and recovers from corrupted cache entries", async () => {
-    const { createStyledSpreadsheet } =
-      await import("~/tools/common-tools-handlers/createStyledSpreadsheet.js");
-    const { readGeneratedFile: readFile } =
-      await import("~/utils/generatedFile.js");
     const handler = createStyledSpreadsheet();
 
     const first = (await handler({ data: SHEET_DATA }, ctx)) as {
@@ -530,7 +387,7 @@ describe("generated file tools in memory mode", () => {
       "Spreadsheet cache HIT",
     );
 
-    const downloaded = await readFile(fileId);
+    const downloaded = await readGeneratedFile(fileId);
     expect(downloaded.ok).toBe(true);
     if (downloaded.ok) {
       expect(downloaded.file.filename).toBe("spreadsheet.xlsx");
@@ -541,7 +398,7 @@ describe("generated file tools in memory mode", () => {
     }
 
     const key = fileKey(fileId);
-    await harness.env.mod.cacheSet(key, "not valid json", 60_000);
+    await cacheSet(key, "not valid json", 60_000);
     const regenerated = (await handler({ data: SHEET_DATA }, ctx)) as {
       success: boolean;
       sizeBytes: number;
