@@ -34,7 +34,13 @@ export async function eventually<T>(
   throw new Error(`Timed out waiting for ${what}${detail}`);
 }
 
-/** ISO-8601 timestamp `ms` milliseconds in the past (for stale-lease tests). */
-export function longAgo(ms = 60_000): string {
+/**
+ * ISO-8601 timestamp `ms` milliseconds in the past (for stale-lease tests).
+ *
+ * Defaults to 2 minutes — unambiguously past the 60s default `leaseTtlMs` even
+ * when seed and claim land in the same millisecond, while staying well inside
+ * the 10-minute default `unclaimedGraceMs`.
+ */
+export function longAgo(ms = 120_000): string {
   return new Date(Date.now() - ms).toISOString();
 }

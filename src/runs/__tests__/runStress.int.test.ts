@@ -40,8 +40,8 @@ describe("run system under real process failure", () => {
 
     await first.start({ runId, phases, stepMs: 400 });
     await eventually(
-      async () => (await harness.readRun(runId))?.checkpoint != null,
-      "the first checkpoint",
+      async () => (await harness.readJournal(runId)).length >= 1,
+      "the first checkpoint and journal row",
     );
 
     await first.kill();
@@ -73,8 +73,8 @@ describe("run system under real process failure", () => {
 
     await owner.start({ runId, phases, stepMs: 300 });
     await eventually(
-      async () => (await harness.readRun(runId))?.checkpoint != null,
-      "the first checkpoint",
+      async () => (await harness.readJournal(runId)).length >= 1,
+      "the first checkpoint and journal row",
     );
 
     await owner.kill();
@@ -109,8 +109,8 @@ describe("run system under real process failure", () => {
 
     await frozen.start({ runId, phases, stepMs: 300 });
     await eventually(
-      async () => (await harness.readRun(runId))?.checkpoint != null,
-      "the first checkpoint",
+      async () => (await harness.readJournal(runId)).length >= 1,
+      "the first checkpoint and journal row",
     );
     const checkpointBeforePause = JSON.parse(
       JSON.stringify((await harness.readRun(runId))?.checkpoint),

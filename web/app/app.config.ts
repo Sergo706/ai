@@ -21,12 +21,14 @@ export default defineAppConfig({
         items: [
           "How do I install @riavzon/ai?",
           "What infrastructure is required?",
+          "How do I configure @riavzon/ai?",
           "How do I start a streaming chat?",
         ],
       },
       {
         category: "Agents & Tools",
         items: [
+          "How do I create an agent?",
           "How do I create a custom tool?",
           "How do I connect an MCP server?",
           "How does conversation compaction work?",
@@ -36,6 +38,7 @@ export default defineAppConfig({
       {
         category: "Runs & Workflows",
         items: [
+          "How do I create a workflow?",
           "How do run leases and recovery work?",
           "How do I reattach to a run stream?",
           "How do I abort a running stream?",

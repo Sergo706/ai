@@ -3,10 +3,7 @@ import type { RunHandle } from "../../src/runs/types";
 import { loadConfig, type LoadedConfig } from "./config";
 import { libLogger, resetLibLogger } from "./logger";
 
-/** An ISO-8601 timestamp `ms` in the past (defaults to 60s for stale leases). */
-export function longAgo(ms = 60_000): string {
-  return new Date(Date.now() - ms).toISOString();
-}
+export { longAgo } from "./async";
 
 /** Construct an in-memory `RunHandle` with sane defaults for registry/stream tests. */
 export function makeRunHandle(partial: Partial<RunHandle> = {}): RunHandle {
