@@ -1,6 +1,57 @@
 export default defineAppConfig({
   docus: {
     colorMode: "dark",
+    assistant: {
+      mcpServer: '/mcp'
+    }
+  },
+  assistant: {
+    floatingInput: true,
+    explainWithAi: true,
+    shortcuts: {
+      focusInput: 'meta_i'
+    },
+    icons: {
+      trigger: 'i-lucide-sparkles',
+      explain: 'i-lucide-brain'
+    },
+    faqQuestions: [
+      {
+        category: "Getting Started",
+        items: [
+          "How do I install @riavzon/ai?",
+          "What infrastructure is required?",
+          "How do I start a streaming chat?",
+        ],
+      },
+      {
+        category: "Agents & Tools",
+        items: [
+          "How do I create a custom tool?",
+          "How do I connect an MCP server?",
+          "How does conversation compaction work?",
+          "How do I get structured outputs?",
+        ],
+      },
+      {
+        category: "Runs & Workflows",
+        items: [
+          "How do run leases and recovery work?",
+          "How do I reattach to a run stream?",
+          "How do I abort a running stream?",
+          "How do workflow checkpoints work?",
+        ],
+      },
+      {
+        category: "RAG & Configuration",
+        items: [
+          "How do I ingest and search documents?",
+          "How does adaptive RAG filtering work?",
+          "What environment variables are available?",
+          "When should I use Redis and PostgreSQL?",
+        ],
+      },
+    ],
   },
   header: {
     title: "Riavzon AI",

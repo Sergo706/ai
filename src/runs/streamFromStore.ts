@@ -85,6 +85,9 @@ export function streamFromStore(
         afterId: p.since ?? FIRST_ID,
         log: p.log,
         shouldStop: () => closed,
+        onTruncated: ({ afterId, firstAvailableId }) => {
+          send(frame({ type: "truncated", afterId, firstAvailableId }));
+        },
         onEvent: (event: StoredEvent, id: string) => {
           send(frame(event, id));
           if (event.type === "done" || event.type === "error") close();

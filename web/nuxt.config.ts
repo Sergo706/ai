@@ -3,6 +3,9 @@ const isDev = process.env.NODE_ENV === "development";
 export default defineNuxtConfig({
   extends: ["docus"],
   modules: ["nuxt-studio"],
+  runtimeConfig: {
+    googleApiKey: ""
+  },
   studio: {
     route: "/_studio",
     repository: {
@@ -291,6 +294,12 @@ export default defineNuxtConfig({
   },
   experimental: {
     viewTransition: true,
+  },
+  docus: {
+    assistant: {
+      enabled: true,
+      apiPath: '/api/assistant'
+    }
   },
 
   typescript: {

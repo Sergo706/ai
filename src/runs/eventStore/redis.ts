@@ -1,6 +1,7 @@
 import type Redis from "ioredis";
 import type { StoredEvent } from "../../types/Chat";
 import {
+  FIRST_ID,
   getBlockMs,
   getMaxStreamLen,
   getReplayBatch,
@@ -89,24 +90,119 @@ export async function appendRedis(
  * @param count - Maximum events to return.
  * @returns The events plus the id to pass as `afterId` next time.
  */
+interface StreamTrimInfo {
+  length: number;
+  entriesAdded: number;
+  firstEntryId: string | null;
+}
+
+function parseStreamTrimInfo(raw: unknown): StreamTrimInfo | null {
+  if (!Array.isArray(raw)) return null;
+  let length: number | undefined;
+  let entriesAdded: number | undefined;
+  let recordedFirst: string | null = null;
+  let firstEntry: string | null = null;
+
+  for (let i = 0; i + 1 < raw.length; i += 2) {
+    const field: unknown = raw[i];
+    const value: unknown = raw[i + 1];
+    if (field === "length" && typeof value === "number") {
+      length = value;
+    } else if (field === "entries-added" && typeof value === "number") {
+      entriesAdded = value;
+    } else if (
+      field === "recorded-first-entry-id" &&
+      typeof value === "string" &&
+      value !== FIRST_ID
+    ) {
+      recordedFirst = value;
+    } else if (
+      field === "first-entry" &&
+      Array.isArray(value) &&
+      typeof value[0] === "string"
+    ) {
+      firstEntry = value[0];
+    }
+  }
+
+  if (length === undefined || entriesAdded === undefined) return null;
+  return {
+    length,
+    entriesAdded,
+    firstEntryId: firstEntry ?? recordedFirst,
+  };
+}
+
 export async function readRedisPage(
   redis: Redis,
   runId: string,
   afterId: string,
   count: number,
 ): Promise<EventPage> {
+  const key = streamKey(runId);
+
+  if (afterId === FIRST_ID) {
+    const entries = (await redis.xrange(
+      key,
+      `(${afterId}`,
+      "+",
+      "COUNT",
+      count,
+    )) as [string, string[]][];
+    const last = entries.at(-1);
+    return {
+      ...parseEntries(entries),
+      lastId: last ? last[0] : afterId,
+    };
+  }
+
   const entries = (await redis.xrange(
-    streamKey(runId),
-    `(${afterId}`,
+    key,
+    afterId,
     "+",
     "COUNT",
-    count,
+    count + 1,
   )) as [string, string[]][];
 
-  const last = entries.at(-1);
+  if (entries.length === 0) {
+    return { ids: [], events: [], lastId: afterId };
+  }
+
+  if (entries[0][0] === afterId) {
+    const pageEntries = entries.slice(1);
+    const last = pageEntries.at(-1);
+    return {
+      ...parseEntries(pageEntries),
+      lastId: last ? last[0] : afterId,
+    };
+  }
+
+  const pageEntries = entries.slice(0, count);
+  const parsed = parseEntries(pageEntries);
+  const last = pageEntries.at(-1);
+
+  let truncated = false;
+  if (parsed.ids.length > 0) {
+    try {
+      const info = parseStreamTrimInfo(await redis.xinfo("STREAM", key));
+      if (
+        info !== null &&
+        info.entriesAdded > info.length &&
+        info.firstEntryId !== null &&
+        parsed.ids[0] === info.firstEntryId
+      ) {
+        truncated = true;
+      }
+    } catch {
+      // Key may have expired between XRANGE and XINFO, or Redis < 7 lacks
+      // entries-added; fall back without failing the read.
+    }
+  }
+
   return {
-    ...parseEntries(entries),
+    ...parsed,
     lastId: last ? last[0] : afterId,
+    ...(truncated ? { truncated: true as const } : {}),
   };
 }
 

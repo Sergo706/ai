@@ -64,6 +64,29 @@ export interface UpdateRunArgs {
   messageId?: number | null;
   /** Set `true` to stamp `finished_at` with the current time. */
   finished?: boolean;
-  /** When set, the update only applies if this instance still owns the lease. */
-  owner?: string;
+  /**
+   * When set, the update only applies if the row's current owner matches
+   * (`null` matches an unclaimed row).
+   */
+  owner?: string | null;
+  /**
+   * When set, the update only applies while the row has one of these statuses.
+   *
+   * A write that reads a row and then patches it is stale by the time it lands,
+   * so it must say which states it is still allowed to overwrite. Without this
+   * a late writer resurrects a run another replica already closed.
+   */
+  onlyIfStatus?: readonly RunStatus[];
+  /**
+   * When set, the update only applies if `attempts` still matches the value
+   * the caller observed, preventing a stale decision from clobbering a row
+   * another replica has already claimed or reopened.
+   */
+  onlyIfAttempts?: number;
+  /**
+   * When `true`, the update only applies while the row's lease or closed
+   * timestamp is still past the database-clock stale cutoff. Prevents recovery
+   * failure writes from clobbering a run that became live mid-sweep.
+   */
+  onlyIfStale?: boolean;
 }

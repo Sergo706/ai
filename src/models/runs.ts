@@ -1,11 +1,13 @@
+import type { RawBuilder } from "kysely";
 import { getDb } from "../config/config";
 import type { RunKind, RunStatus } from "../db/schema";
-import { timestamp, toJson } from "../db/utils";
+import { dbTimestamp, toJson } from "../db/utils";
 import type {
   CreateRunArgs,
   StoredRun,
   UpdateRunArgs,
 } from "../types/RunModel";
+import { staleCutoff } from "./runLease";
 
 /**
  * Insert a new run row in the `running` state.
@@ -25,6 +27,7 @@ export async function createRun(args: CreateRunArgs): Promise<void> {
       conversation_id: args.conversationId ?? null,
       input: toJson(args.input),
       status: "running",
+      started_at: dbTimestamp(),
     })
     .execute();
 }
@@ -33,7 +36,9 @@ export async function createRun(args: CreateRunArgs): Promise<void> {
  * Patch a run row. Fields left `undefined` are not touched.
  *
  * @param args - The run id plus any of status, partial output, stop reason,
- * error, message id, or `finished: true` to stamp `finished_at` now.
+ * error, message id, or `finished: true` to stamp `finished_at` now. `owner`,
+ * `onlyIfStatus`, `onlyIfAttempts`, and `onlyIfStale` narrow the update to a
+ * fence.
  */
 export async function updateRun(args: UpdateRunArgs): Promise<void> {
   const patch: {
@@ -42,7 +47,7 @@ export async function updateRun(args: UpdateRunArgs): Promise<void> {
     stop_reason?: string | null;
     error?: string | null;
     message_id?: number | null;
-    finished_at?: string;
+    finished_at?: RawBuilder<string>;
   } = {};
 
   if (args.status !== undefined) patch.status = args.status;
@@ -50,12 +55,42 @@ export async function updateRun(args: UpdateRunArgs): Promise<void> {
   if (args.stopReason !== undefined) patch.stop_reason = args.stopReason;
   if (args.error !== undefined) patch.error = args.error;
   if (args.messageId !== undefined) patch.message_id = args.messageId;
-  if (args.finished === true) patch.finished_at = timestamp();
+  if (args.finished === true) patch.finished_at = dbTimestamp();
 
   if (Object.keys(patch).length === 0) return;
   let query = getDb().updateTable("runs").set(patch).where("id", "=", args.id);
   if (args.owner !== undefined) {
-    query = query.where("owner", "=", args.owner);
+    query =
+      args.owner === null
+        ? query.where("owner", "is", null)
+        : query.where("owner", "=", args.owner);
+  }
+  if (args.onlyIfStatus !== undefined && args.onlyIfStatus.length > 0) {
+    query = query.where("status", "in", [...args.onlyIfStatus]);
+  }
+  if (args.onlyIfAttempts !== undefined) {
+    query = query.where("attempts", "=", args.onlyIfAttempts);
+  }
+  if (args.onlyIfStale === true) {
+    const staleBefore = staleCutoff();
+    query = query.where((eb) =>
+      eb.or([
+        eb.and([
+          eb("status", "=", "running"),
+          eb.or([
+            eb("claimed_at", "<", staleBefore),
+            eb.and([
+              eb("claimed_at", "is", null),
+              eb("started_at", "<", staleBefore),
+            ]),
+          ]),
+        ]),
+        eb.and([
+          eb("status", "=", "interrupted"),
+          eb("finished_at", "<", staleBefore),
+        ]),
+      ]),
+    );
   }
   await query.execute();
 }

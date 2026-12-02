@@ -1,4 +1,4 @@
-import { sql } from "kysely";
+import { sql, type RawBuilder } from "kysely";
 import { getConfiguration } from "../config/config";
 
 /**
@@ -40,6 +40,31 @@ export function isPg(): boolean {
  */
 export function timestamp(offsetMs = 0): string {
   return new Date(Date.now() + offsetMs).toISOString();
+}
+
+/**
+ * A database-clock timestamp expression so replicas never disagree on lease
+ * expiry when their local `Date.now()` clocks drift.
+ *
+ * Evaluates to `now()` (plus optional millisecond offset) on Postgres and to a
+ * UTC ISO-8601 string via `strftime(..., 'now', ...)` on SQLite.
+ *
+ * @param offsetMs - Milliseconds added to DB server time; negative for the past.
+ * @returns A Kysely SQL fragment usable in `SET` and `WHERE` clauses.
+ * @default offsetMs 0
+ */
+export function dbTimestamp(offsetMs = 0): RawBuilder<string> {
+  const wholeMs = Math.trunc(offsetMs);
+  if (isPg()) {
+    return wholeMs === 0
+      ? sql<string>`now()`
+      : sql<string>`(now() + (${wholeMs} * interval '1 millisecond'))`;
+  }
+  if (wholeMs === 0) {
+    return sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', 'now')`;
+  }
+  const offsetSeconds = `${(wholeMs / 1000).toFixed(3)} seconds`;
+  return sql<string>`strftime('%Y-%m-%dT%H:%M:%fZ', 'now', ${offsetSeconds})`;
 }
 
 /**

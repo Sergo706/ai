@@ -144,6 +144,10 @@ async function sweepOnce(): Promise<void> {
             status: "failed",
             error: `No runner is registered for ${row.kind} name "${input.name ?? ""}"`,
             finished: true,
+            onlyIfStatus: [row.status],
+            owner: row.owner,
+            onlyIfAttempts: row.attempts,
+            onlyIfStale: true,
           }).catch(() => {
             // Best effort: the sweep must not stop because one write failed.
           });
@@ -160,6 +164,10 @@ async function sweepOnce(): Promise<void> {
             status: "failed",
             error: "Run abandoned after repeated resume attempts",
             finished: true,
+            onlyIfStatus: [row.status],
+            owner: row.owner,
+            onlyIfAttempts: row.attempts,
+            onlyIfStale: true,
           }).catch(() => {
             // Best effort: the sweep must not stop because one write failed.
           });

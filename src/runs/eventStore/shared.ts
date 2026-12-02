@@ -122,4 +122,10 @@ export interface EventPage {
   events: StoredEvent[];
   /** Cursor to request the next page from. */
   lastId: string;
+  /**
+   * Present (`true`) when `afterId` was older than the oldest surviving entry
+   * after stream trimming, so one or more events between `afterId` and `ids[0]`
+   * were dropped. Omitted on contiguous reads.
+   */
+  truncated?: true;
 }

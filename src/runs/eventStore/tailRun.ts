@@ -19,15 +19,23 @@ import { waitForNext } from "./waitForNext";
  * ```
  */
 export function tailRun(params: TailRunParams): () => void {
-  const { runId, onEvent, shouldStop, onIdle, onError, log } = params;
+  const { runId, onEvent, onTruncated, shouldStop, onIdle, onError, log } =
+    params;
   let cursor = params.afterId ?? FIRST_ID;
 
   void (async () => {
     try {
       for (;;) {
         if (shouldStop()) return;
-        const page = await readPage(runId, cursor);
+        const requestedAfterId = cursor;
+        const page = await readPage(runId, requestedAfterId);
         if (page.events.length === 0) break;
+        if (page.truncated && page.ids.length > 0) {
+          onTruncated?.({
+            afterId: requestedAfterId,
+            firstAvailableId: page.ids[0],
+          });
+        }
         cursor = page.lastId;
         for (let i = 0; i < page.events.length; i++) {
           if (shouldStop()) return;
@@ -39,13 +47,20 @@ export function tailRun(params: TailRunParams): () => void {
       }
 
       while (!shouldStop()) {
-        const next = await waitForNext(runId, cursor);
+        const requestedAfterId = cursor;
+        const next = await waitForNext(runId, requestedAfterId);
         if (shouldStop()) return;
         if (!next) {
           await touchStream(runId);
           if (shouldStop()) return;
           if (onIdle && (await onIdle())) return;
           continue;
+        }
+        if (next.truncated && next.ids.length > 0) {
+          onTruncated?.({
+            afterId: requestedAfterId,
+            firstAvailableId: next.ids[0],
+          });
         }
         cursor = next.lastId;
         for (let i = 0; i < next.events.length; i++) {

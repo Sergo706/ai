@@ -2,6 +2,8 @@ import { MiniCache } from "@riavzon/utils";
 import type { StoredEvent } from "../../types/Chat";
 import {
   FIRST_ID,
+  compareIds,
+  firstIndexAfter,
   getBlockMs,
   getMaxStreamLen,
   getStreamTtlSeconds,
@@ -14,6 +16,7 @@ const waiters = new Map<string, Set<() => void>>();
 interface MemoryLog {
   ids: string[];
   events: StoredEvent[];
+  trimmed: number;
 }
 
 /**
@@ -40,11 +43,25 @@ function readMemory(runId: string): MemoryLog | null {
   return memoryLogs.get(runId);
 }
 
-/** Index just after `afterId`, or 0 when the cursor is gone or is `FIRST_ID`. */
+/**
+ * Index of the first entry in `log` that comes after `afterId`.
+ *
+ * Three cases are deliberately different:
+ *
+ * - `FIRST_ID` starts at the beginning.
+ * - A cursor the log has already trimmed replays from the oldest surviving
+ *   entry, matching what Redis does for an evicted id. Losing the events before
+ *   it is unavoidable; replaying the tail is how a reader still catches up.
+ * - A cursor past the newest entry has nothing after it. Falling back to `0`
+ *   here would replay the whole retained log to a client that is already ahead
+ *   of it, which shows the same events twice in one stream.
+ */
 function memoryOffset(log: MemoryLog, afterId: string): number {
   if (afterId === FIRST_ID) return 0;
   const index = log.ids.indexOf(afterId);
-  return index === -1 ? 0 : index + 1;
+  if (index !== -1) return index + 1;
+  if (log.ids.length > 0 && compareIds(afterId, log.ids[0]) < 0) return 0;
+  return firstIndexAfter(log.ids, afterId);
 }
 
 /**
@@ -62,17 +79,16 @@ export function appendMemory(
   id: string,
   event: StoredEvent,
 ): void {
-  const log = readMemory(runId) ?? { ids: [], events: [] };
+  const log = readMemory(runId) ?? { ids: [], events: [], trimmed: 0 };
   log.ids.push(id);
   log.events.push(event);
-
   const maxStreamLen = getMaxStreamLen();
   if (log.events.length > maxStreamLen) {
     const excess = log.events.length - maxStreamLen;
     log.ids.splice(0, excess);
     log.events.splice(0, excess);
+    log.trimmed += excess;
   }
-
   memoryLogs.set(runId, log, getStreamTtlSeconds() * 1_000);
   notifyMemory(runId);
 }
@@ -97,7 +113,21 @@ export function readMemoryPage(
   const events = log.events.slice(start, start + count);
   const ids = log.ids.slice(start, start + events.length);
   const lastIndex = start + events.length - 1;
-  return { ids, events, lastId: log.ids[lastIndex] ?? afterId };
+  // an empty page echoes the cursor it was given. Substituting the newest id
+  // here would move a reader that is ahead of the log backwards, and it would
+  // then re-read events it has already seen.
+  const lastId = events.length === 0 ? afterId : log.ids[lastIndex];
+  const truncated =
+    afterId !== FIRST_ID &&
+    events.length > 0 &&
+    log.trimmed > 0 &&
+    compareIds(afterId, log.ids[0]) < 0;
+  return {
+    ids,
+    events,
+    lastId,
+    ...(truncated ? { truncated: true as const } : {}),
+  };
 }
 
 /**

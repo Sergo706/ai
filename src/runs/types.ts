@@ -188,6 +188,12 @@ export interface TailRunParams {
    * @param id - The id it was stored under, so the reader can echo the cursor.
    */
   onEvent: (event: StoredEvent, id: string) => void;
+  /**
+   * Called when a page jumped over trimmed entries because `afterId` had
+   * already been evicted from the stream. Invoked before that page's surviving
+   * events are delivered.
+   */
+  onTruncated?: (info: { afterId: string; firstAvailableId: string }) => void;
   /** Polled before every event so a closed response stops the loop promptly. */
   shouldStop: () => boolean;
   /**

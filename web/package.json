@@ -12,6 +12,7 @@
     "agents": "^0.34.1",
     "better-sqlite3": "^12.11.1",
     "docus": "latest",
+    "@ai-sdk/google": "^4.0.130",
     "nuxt": "^4.6.4",
     "nuxt-studio": "^1.8.2"
   },

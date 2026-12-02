@@ -1,9 +1,9 @@
 import { hostname } from "node:os";
-import { sql, type Selectable } from "kysely";
+import { sql, type RawBuilder, type Selectable } from "kysely";
 import { envInt } from "@riavzon/utils/server";
 import { getConfiguration, getDb } from "../config/config";
 import type { RunKind, RunsTable } from "../db/schema";
-import { timestamp, toJson } from "../db/utils";
+import { dbTimestamp, toJson } from "../db/utils";
 
 /** A run kind, accepted by {@link findResumableRuns}. */
 export type KindOf = RunKind;
@@ -56,12 +56,13 @@ function detectHostname(): string {
 }
 
 /**
- * The instant before which a claim counts as abandoned. Every query that asks
- * "is this owner dead?" must use this, so boot reconciliation and the recovery
- * sweep can never disagree about what "abandoned" means for the same row.
+ * The instant before which a claim counts as abandoned, evaluated on the
+ * database server's clock. Every query that asks "is this owner dead?" must
+ * use this so replicas with drifted local `Date.now()` clocks can never steal
+ * a live lease or disagree with boot reconciliation and the recovery sweep.
  */
-function staleCutoff(): string {
-  return new Date(Date.now() - getLeaseTtlMs()).toISOString();
+export function staleCutoff(): RawBuilder<string> {
+  return dbTimestamp(-getLeaseTtlMs());
 }
 
 /**
@@ -78,7 +79,7 @@ export async function claimRun(runId: string): Promise<boolean> {
     .updateTable("runs")
     .set({
       owner: INSTANCE_ID,
-      claimed_at: timestamp(),
+      claimed_at: dbTimestamp(),
       // A claim counts as a *resume* in two cases, and neither is "the row has
       // no owner". A crashed run still has its dead owner recorded, and a
       // reconciled run has had its owner cleared — so checking `owner` alone
@@ -175,7 +176,7 @@ export async function heartbeatRun(runId: string): Promise<LeaseState> {
   const db = getDb();
   const refreshed = await db
     .updateTable("runs")
-    .set({ claimed_at: timestamp() })
+    .set({ claimed_at: dbTimestamp() })
     .where("id", "=", runId)
     .where("owner", "=", INSTANCE_ID)
     .returning("status")
@@ -224,7 +225,7 @@ function classifyOwnerStatus(status: string): LeaseState {
 export async function requestAbort(runId: string): Promise<boolean> {
   const updated = await getDb()
     .updateTable("runs")
-    .set({ status: "aborted", finished_at: timestamp(), error: null })
+    .set({ status: "aborted", finished_at: dbTimestamp(), error: null })
     .where("id", "=", runId)
     .where("status", "=", "running")
     .returning("id")
@@ -253,7 +254,7 @@ export async function finishRun(args: {
       status: "finished",
       stop_reason: args.stopReason ?? null,
       partial: toJson(args.partial),
-      finished_at: timestamp(),
+      finished_at: dbTimestamp(),
     })
     .where("id", "=", args.runId)
     .where("status", "=", "running")
@@ -390,7 +391,7 @@ export async function markStaleRunsInterrupted(): Promise<number> {
     .updateTable("runs")
     .set({
       status: "interrupted",
-      finished_at: timestamp(),
+      finished_at: dbTimestamp(),
       owner: null,
       claimed_at: null,
       error: "The process running this run stopped before it finished",

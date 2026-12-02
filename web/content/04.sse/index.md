@@ -55,6 +55,7 @@ Every streaming turn emits a discriminated union of typed frames on `data:`:
 | `workflow_start`    | `runId`, `workflow`, `query`                                                                         | Long-running workflow started (emitted via `runProgressFrames()`).                   |
 | `workflow_progress` | `runId?`, `workflow`, `stage`, `label?`, `addedEvidence`, `round?`, `intent?`, `message?`, `custom?` | Progress event from an `AgenticWorkflowLoop` adapter.                                |
 | `agent_progress`    | `agent`, `state` (`"running" \| "done" \| "failed"`)                                                 | Named sub-agent status update inside a workflow.                                     |
+| `truncated`         | `afterId: string`, `firstAvailableId: string`                                                        | Emitted by `streamFromStore()` when a reconnecting cursor predates the trimmed event log. |
 | `error`             | `message: string`                                                                                    | Terminal error message safe to display to end users.                                 |
 | `done`              | _(none)_                                                                                             | Terminal frame signaling a completed stream.                                         |
 

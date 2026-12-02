@@ -52,5 +52,6 @@ export async function persistChatRun(args: PersistChatRunArgs): Promise<void> {
       trace: traceValue ?? undefined,
     },
     finished: true,
+    onlyIfStatus: ["running"],
   });
 }

@@ -22,6 +22,7 @@ export interface WorkflowAgentProgress {
 export type SseEvent =
   | AgentEvent
   | { type: "init"; conversationId: number; runId?: string }
+  | { type: "truncated"; afterId: string; firstAvailableId: string }
   | { type: "done" };
 
 export type SseFrame = { type: string } & Record<string, unknown>;
