@@ -157,15 +157,15 @@ Requires optional peer `@steipete/summarize-core`. Unlike the built-in `extracto
 Use `executeToolLoop()` directly for zero-DB CLI tools or custom provider pipelines (`buildToolRegistry` takes `(ctx, specs)`). When `emit` is omitted in `stream: true` mode, the returned `AsyncGenerator` yields all tool-round and synthesis events; passing `emit` (as shown below or with `createEventSink().push`) routes tool-round events through `emit` without double-delivering them:
 
 ```ts
-import OpenAI from "openai";
 import {
+  aiClients,
   buildToolRegistry,
   executeToolLoop,
   resolveCommonTools,
   type AgentEvent,
 } from "@riavzon/ai";
 
-const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+const client = aiClients();
 const registry = buildToolRegistry(
   { userId: "cli_user", meta: { tenantId: "acme" } },
   [...resolveCommonTools(["calculator"]), inventoryTool],

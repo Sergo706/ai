@@ -114,9 +114,10 @@ Wrap any async workflow in an SSE body with periodic heartbeats (default `15000`
 
 ```ts [src/routes/research-sse.ts]
 import { runProgressFrames, setSseHeaders, workflowStream } from "@riavzon/ai";
+import { runResearchWorkflow } from "../workflows/runResearchWorkflow";
 
 export async function POST(req: Request): Promise<Response> {
-  const { query } = await req.json();
+  const { query, userId } = await req.json();
 
   const stream = workflowStream({
     heartbeatMs: 15_000,
@@ -129,10 +130,14 @@ export async function POST(req: Request): Promise<Response> {
       progress.onRunStarted(crypto.randomUUID());
       progress.onAgentProgress({ agent: "planner", state: "running" });
 
-      const report = await runMyResearch(query, progress.onProgress);
+      const result = await runResearchWorkflow({
+        query,
+        userId,
+        onProgress: progress.onProgress,
+      });
 
       progress.onAgentProgress({ agent: "planner", state: "done" });
-      return { type: "research_result", report };
+      return { type: "research_result", report: result.report };
     },
     onError: (err) => console.error("Research workflow failed", err),
   });

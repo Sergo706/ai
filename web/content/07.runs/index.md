@@ -43,6 +43,7 @@ import OpenAI from "openai";
 import { Pool } from "pg";
 import Redis from "ioredis";
 import { configuration, registerRunResumer, startRuns } from "@riavzon/ai";
+import { runProductResearch } from "./runners/productRunner";
 
 // 1. Initialize database, Redis, and AI clients
 await configuration({
@@ -59,9 +60,15 @@ await configuration({
 // 2. Register all custom workflow resumers before starting recovery
 registerRunResumer({
   kind: "workflow",
-  name: "research",
+  name: "research-product",
   adopt: async (row) => {
-    await adoptResearchRun(row);
+    await runProductResearch({
+      query: row.query,
+      productName: row.query,
+      userId: row.user_id ?? undefined,
+      conversationId: row.conversation_id ?? undefined,
+      resumeRunId: row.id,
+    });
   },
 });
 

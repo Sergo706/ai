@@ -120,9 +120,19 @@ const externalDiscovery: ExternalDiscoveryAdapter<SearchPayload, FetchTarget> =
 
 ### 3. `TargetExecutorAdapter<TTarget, TExternalArtifact>` (required)
 
-Executes deduplicated targets and appends accepted evidence to `state.evidenceSet` and raw outputs to `state.externalArtifacts`.
+Executes deduplicated targets with `extractManyWithSummarize()`, chunks and deduplicates content with `prepareScrape()` and `filterAdaptiveChunks()`, and appends accepted evidence to `state.appendEvidence()` and raw outputs to `state.externalArtifacts`.
 
 ```ts
+import {
+  extractManyWithSummarize,
+  filterAdaptiveChunks,
+  prepareScrape,
+  type SummarizeExtraction,
+  type TargetExecutorAdapter,
+} from "@riavzon/ai";
+
+const accumulatedMatchingVectors: number[][] = [];
+
 const targetExecutor: TargetExecutorAdapter<FetchTarget, ExtractedArtifact> = {
   getKey: (target) => target.url,
   isBlocked: (target) =>
@@ -130,18 +140,60 @@ const targetExecutor: TargetExecutorAdapter<FetchTarget, ExtractedArtifact> = {
       ? { blocked: true, reason: "binary archive" }
       : { blocked: false },
   executeBatch: async (targets, state, ctx) => {
+    const outcomes = await extractManyWithSummarize(
+      targets.map((t) => t.url),
+      { signal: ctx.signal },
+    );
+    const extractedByUrl = new Map<string, SummarizeExtraction>();
+    for (const outcome of outcomes) {
+      if (outcome.ok) extractedByUrl.set(outcome.url, outcome.value);
+    }
+
     let addedAny = false;
     for (const target of targets) {
       if (ctx.signal?.aborted) break;
-      const artifact = await extractAndFilter(target.url, ctx.signal);
-      if (artifact.evidence) {
-        state.evidenceSet.push(artifact.evidence);
-        state.externalArtifacts.push(artifact);
+      const page = extractedByUrl.get(target.url);
+      const markdown = page?.content.trim();
+      if (!page || !markdown) {
+        ctx.emit({ label: target.url, addedEvidence: false });
+        continue;
+      }
+
+      const prepared = await prepareScrape(
+        page.title || target.url,
+        markdown,
+        { url: target.url },
+        { maxTokens: 900, overlapTokens: 100 },
+      );
+      const filtered = await filterAdaptiveChunks(
+        queryVector,
+        prepared.chunks,
+        accumulatedMatchingVectors,
+        {
+          candidateLimit: 6,
+          minCoverage: 0.45,
+          duplicateThreshold: 0.88,
+          embeddingConcurrency: 6,
+        },
+      );
+
+      if (filtered.acceptedChunks.length > 0) {
+        accumulatedMatchingVectors.push(...filtered.newMatchingVectors);
+        const evidence = filtered.acceptedChunks
+          .map((c) => c.chunkText)
+          .join("\n\n");
+        state.appendEvidence(`[${page.title || target.url}]\n${evidence}`);
+        state.externalArtifacts.push({
+          url: target.url,
+          title: page.title || target.url,
+          acceptedChunks: filtered.acceptedChunks.length,
+        });
         addedAny = true;
       }
+
       ctx.emit({
         label: target.url,
-        addedEvidence: Boolean(artifact.evidence),
+        addedEvidence: filtered.acceptedChunks.length > 0,
       });
     }
     return addedAny;
@@ -151,34 +203,46 @@ const targetExecutor: TargetExecutorAdapter<FetchTarget, ExtractedArtifact> = {
 
 ### 4. `EvaluatorAdapter` (required)
 
-Judges accumulated evidence between rounds and emits new search intents when incomplete.
+Judges accumulated evidence between rounds and emits new search intents when incomplete. Build a reusable stateless `createAgent()` instance and use `agent.complete({ json: { validate: true, schema } })` instead of calling `chat.completions.create()` and `llmSchemaParser()` manually.
 
 ```ts
+import { createAgent, type EvaluatorAdapter } from "@riavzon/ai";
+import { z } from "zod";
+
 const VerdictSchema = z.object({
   isSufficient: z.boolean(),
   nextIntents: z.array(z.string()),
 });
 
+// Build once and reuse across runs
+const evaluatorAgent = await createAgent({
+  model: { model: "gpt-4.1-mini", temperature: 0.1 },
+  systemInstructions:
+    "Judge whether the gathered evidence answers the query. " +
+    "Return JSON matching { isSufficient: boolean, nextIntents: string[] }. " +
+    "Never repeat intents listed in issuedOrExhaustedIntents.",
+});
+
 const evaluator: EvaluatorAdapter = {
   evaluate: async ({ query, evidenceText, issuedOrExhaustedIntents }, ctx) => {
-    const messages = buildEvaluatorMessages(
-      query,
-      evidenceText,
-      issuedOrExhaustedIntents,
-    );
-    const completion = await client.chat.completions.create(
-      { model: "gpt-4.1-mini", messages },
-      { signal: ctx.signal },
-    );
-    return llmSchemaParser(VerdictSchema, completion, {
-      agent: "evaluator",
-      messages,
-      retry: (request) =>
-        client.chat.completions.create(
-          { model: "gpt-4.1-mini", ...request },
-          { signal: ctx.signal },
-        ),
+    const { structured } = await evaluatorAgent.complete({
+      message: JSON.stringify({
+        query,
+        evidenceText,
+        issuedOrExhaustedIntents,
+      }),
+      signal: ctx.signal,
+      json: {
+        validate: true,
+        schema: VerdictSchema,
+        schemaName: "research_evaluator",
+        maxRetries: 2,
+      },
     });
+    if (!structured) {
+      throw new Error("Evaluator returned no structured verdict.");
+    }
+    return structured;
   },
   transformIntent: (intent) => intent.trim(),
 };
@@ -186,17 +250,44 @@ const evaluator: EvaluatorAdapter = {
 
 ### 5. `CriticAdapter<TLocalItem, TExternalArtifact>` (optional)
 
-Reviews gathered evidence before synthesis. Returning `{ approved: false, followUpIntents: [...] }` triggers bounded follow-up rounds.
+Reviews gathered evidence before synthesis. Returning `{ approved: false, followUpIntents: [...] }` triggers at most one bounded refinement pass.
 
 ```ts
+import { createAgent, type CriticAdapter } from "@riavzon/ai";
+import { z } from "zod";
+
+const CriticVerdictSchema = z.object({
+  approved: z.boolean(),
+  notes: z.string().optional(),
+  followUpIntents: z.array(z.string()).optional(),
+});
+
+const criticAgent = await createAgent({
+  model: { model: "gpt-4.1-mini", temperature: 0.1 },
+  systemInstructions:
+    "Audit the collected evidence for gaps or unsupported claims. " +
+    "Return JSON matching { approved: boolean, notes?: string, followUpIntents?: string[] }.",
+});
+
 const critic: CriticAdapter<RelevantChunk, ExtractedArtifact> = {
   review: async (state, ctx) => {
-    const verdict = await reviewEvidence(state.evidenceSet, ctx.signal);
-    return {
-      approved: verdict.ok,
-      notes: verdict.notes,
-      followUpIntents: verdict.gaps,
-    };
+    const { structured } = await criticAgent.complete({
+      message: JSON.stringify({
+        evidenceCount: state.evidenceSet.length,
+        evidence: state.evidenceSet.join("\n\n---\n\n"),
+      }),
+      signal: ctx.signal,
+      json: {
+        validate: true,
+        schema: CriticVerdictSchema,
+        schemaName: "research_critic",
+        maxRetries: 2,
+      },
+    });
+    if (!structured) {
+      throw new Error("Critic returned no structured verdict.");
+    }
+    return structured;
   },
 };
 ```
@@ -206,17 +297,45 @@ const critic: CriticAdapter<RelevantChunk, ExtractedArtifact> = {
 Synthesizes the final structured or Markdown `report` placed on `WorkflowRunResult.report`.
 
 ```ts
+import { createAgent, type FinalAnswerAdapter } from "@riavzon/ai";
+import { z } from "zod";
+
+const FinalReportSchema = z.object({
+  summary: z.string(),
+  sources: z.array(z.string()),
+});
+type FinalReport = z.infer<typeof FinalReportSchema>;
+
+const reportAgent = await createAgent({
+  model: { model: "gpt-4.1-mini", temperature: 0.1 },
+  systemInstructions:
+    "Synthesize an evidence-grounded report as JSON matching { summary: string, sources: string[] }.",
+});
+
 const finalAnswer: FinalAnswerAdapter<
   RelevantChunk,
   ExtractedArtifact,
   FinalReport
 > = {
   synthesize: async (runResult, ctx) => {
-    return synthesizeReport(
-      runResult.context,
-      runResult.externalArtifacts,
-      ctx.signal,
-    );
+    const { structured } = await reportAgent.complete({
+      message: JSON.stringify({
+        evidence: runResult.context,
+        criticNotes: runResult.criticNotes,
+        sources: runResult.externalArtifacts.map((a) => a.url),
+      }),
+      signal: ctx.signal,
+      json: {
+        validate: true,
+        schema: FinalReportSchema,
+        schemaName: "research_final_report",
+        maxRetries: 2,
+      },
+    });
+    if (!structured) {
+      throw new Error("Final answer agent returned no structured report.");
+    }
+    return structured;
   },
 };
 ```

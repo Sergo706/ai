@@ -41,24 +41,26 @@ Each stage records progress into `WorkflowState`, emits structured `WorkflowProg
 `AgenticWorkflowLoop` is a fully autonomous, non-interactive state machine. Once `loop.run()` starts, it executes all configured stages to completion until `evaluator` marks evidence sufficient, a budget reaches its limit, no new sources remain, or `signal` aborts. There is no built-in pause, approval gate, or interactive user-input step between stages. If your workflow requires human approval before continuing or performing side effects, split it into separate runs gated by your application layer (and optionally persist intermediate outputs in your own database or run checkpoint).
 ::
 
-## Quick example
+## Build a research workflow
 
-Define typed domain objects and pass your adapters + budgets to `new AgenticWorkflowLoop(config)`:
+Combine `fetchRelevantChunks()`, `extractManyWithSummarize()`, and stateless `createAgent()` instances inside `new AgenticWorkflowLoop(config)`. Only external web search remains bring-your-own because search vendors vary by project.
+
+::code-collapse{name="src/research-workflow.ts"}
 
 ```ts [src/research-workflow.ts]
 import {
   AgenticWorkflowLoop,
+  createAgent,
+  extractManyWithSummarize,
   fetchRelevantChunks,
   generateEmbedding,
   type AgenticWorkflowConfig,
   type RelevantChunk,
+  type SummarizeExtraction,
   type WorkflowBudgets,
 } from "@riavzon/ai";
-
-interface SearchTarget {
-  url: string;
-  title: string;
-}
+import { z } from "zod";
+import { searchWeb, type SearchTarget } from "./searchProvider";
 
 interface ScrapedPage {
   url: string;
@@ -69,6 +71,11 @@ interface ResearchReport {
   summary: string;
   sources: string[];
 }
+
+const EvaluatorVerdictSchema = z.object({
+  isSufficient: z.boolean(),
+  nextIntents: z.array(z.string().min(2)).max(3),
+});
 
 const budgets: WorkflowBudgets = {
   maxLocalRounds: 3,
@@ -82,6 +89,20 @@ const budgets: WorkflowBudgets = {
   maxRepeatedIntentRounds: 2,
   maxDiscoveryFailuresPerIntent: 2,
 };
+
+// Build reusable stateless agents once at startup
+const [evaluatorAgent, synthesizerAgent] = await Promise.all([
+  createAgent({
+    model: { model: "gpt-4o-mini", temperature: 0.1 },
+    systemInstructions:
+      "Judge whether the gathered evidence answers the query. Return JSON matching { isSufficient: boolean, nextIntents: string[] }.",
+  }),
+  createAgent({
+    model: { model: "gpt-4o-mini", temperature: 0.2 },
+    systemInstructions:
+      "Write a concise, evidence-grounded summary citing the provided sources.",
+  }),
+]);
 
 export async function runResearch(query: string, signal?: AbortSignal) {
   const queryVec = await generateEmbedding(query);
@@ -105,15 +126,24 @@ export async function runResearch(query: string, signal?: AbortSignal) {
       formatEvidence: (chunk) => `[${chunk.title ?? "Doc"}] ${chunk.chunkText}`,
     },
     externalDiscovery: {
-      discover: async (intent, ctx) => searchWebTargets(intent, ctx.signal),
+      discover: (intent, ctx) => searchWeb(intent, ctx.signal),
       extractCandidates: (_intent, payload) => payload,
     },
     targetExecutor: {
       getKey: (target) => target.url,
       executeBatch: async (targets, state, ctx) => {
+        const outcomes = await extractManyWithSummarize(
+          targets.map((t) => t.url),
+          { signal: ctx.signal },
+        );
+        const byUrl = new Map<string, SummarizeExtraction>();
+        for (const outcome of outcomes) {
+          if (outcome.ok) byUrl.set(outcome.url, outcome.value);
+        }
+
         let added = false;
         for (const target of targets) {
-          const markdown = await fetchAndExtract(target.url, ctx.signal);
+          const markdown = byUrl.get(target.url)?.content.trim();
           if (markdown) {
             state.appendEvidence(`Source (${target.url}):\n${markdown}`);
             state.externalArtifacts.push({ url: target.url, markdown });
@@ -125,14 +155,38 @@ export async function runResearch(query: string, signal?: AbortSignal) {
       },
     },
     evaluator: {
-      evaluate: async ({ query, evidenceText, issuedOrExhaustedIntents }) =>
-        judgeEvidenceWithLlm(query, evidenceText, issuedOrExhaustedIntents),
+      evaluate: async (input, ctx) => {
+        const { structured } = await evaluatorAgent.complete({
+          message: JSON.stringify({
+            query: input.query,
+            issuedOrExhaustedIntents: input.issuedOrExhaustedIntents,
+            evidence: input.evidenceText,
+          }),
+          signal: ctx.signal,
+          json: {
+            validate: true,
+            schema: EvaluatorVerdictSchema,
+            schemaName: "research_evaluator",
+            maxRetries: 2,
+          },
+        });
+        if (!structured) {
+          throw new Error("Evaluator returned no structured verdict.");
+        }
+        return structured;
+      },
     },
     finalAnswer: {
-      synthesize: async (result) => ({
-        summary: await summarizeEvidence(query, result.context),
-        sources: result.externalArtifacts.map((a) => a.url),
-      }),
+      synthesize: async (result, ctx) => {
+        const { text } = await synthesizerAgent.complete({
+          message: JSON.stringify({ query, evidence: result.context }),
+          signal: ctx.signal,
+        });
+        return {
+          summary: text,
+          sources: result.externalArtifacts.map((a) => a.url),
+        };
+      },
     },
   };
 
@@ -140,6 +194,8 @@ export async function runResearch(query: string, signal?: AbortSignal) {
   return loop.run();
 }
 ```
+
+::
 
 ## Run result (`WorkflowRunResult`)
 
