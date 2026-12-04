@@ -10,7 +10,12 @@ import {
   installEmbeddingFake,
 } from "~~/test/test-utils/streamLlm";
 import { fetchRelevantChunks } from "../getRelevantChunks.js";
-import { saveUploadedScrappedFile } from "../saveUploadedScrapedFile.js";
+import { filterAdaptiveChunks } from "~/rag/filterAdaptiveChunks.js";
+import { prepareScrape } from "~/rag/prepareScrape.js";
+import {
+  savePreparedDocument,
+  saveUploadedScrappedFile,
+} from "../saveUploadedScrapedFile.js";
 import { searchDbDocs, searchParams } from "../searchDbDocs.js";
 import { readToolDocument } from "../toolContent.js";
 
@@ -32,6 +37,7 @@ const models = {
   fetchRelevantChunks,
   searchDbDocs,
   readToolDocument,
+  savePreparedDocument,
   saveUploadedScrappedFile,
 };
 
@@ -513,17 +519,20 @@ describe("saveUploadedScrappedFile", () => {
       "u-1",
     );
 
-    expect(results).toEqual({
-      ingested: ["notes.md"],
-      skippedDuplicates: [],
-      errors: [],
-    });
     const document = await db
       .selectFrom("documents")
       .selectAll()
       .executeTakeFirstOrThrow();
+    expect(results).toEqual({
+      ingested: ["notes.md"],
+      documentIds: [document.id],
+      skippedDuplicates: [],
+      skippedFiltered: [],
+      errors: [],
+    });
     expect(document.title).toBe("notes.md");
     expect(document.user_id).toBe("u-1");
+
     const chunks = await db.selectFrom("document_chunks").selectAll().execute();
     expect(chunks.length).toBeGreaterThan(0);
     expect(chunks[0].document_id).toBe(document.id);
@@ -531,7 +540,6 @@ describe("saveUploadedScrappedFile", () => {
 
   it("skips a duplicate body even under a different filename", async () => {
     const body = "identical content";
-
     const first = await models.saveUploadedScrappedFile(
       [{ name: "one.md", data: body }],
       "u-1",
@@ -542,9 +550,12 @@ describe("saveUploadedScrappedFile", () => {
     );
 
     expect(first.ingested).toEqual(["one.md"]);
+    expect(first.documentIds).toHaveLength(1);
     expect(second).toEqual({
       ingested: [],
+      documentIds: [],
       skippedDuplicates: ["two.md"],
+      skippedFiltered: [],
       errors: [],
     });
     expect(await db.selectFrom("documents").selectAll().execute()).toHaveLength(
@@ -689,6 +700,437 @@ describe("saveUploadedScrappedFile", () => {
       .executeTakeFirstOrThrow();
     expect(document.raw_content).toBe(
       "formatted.md from https://example.com: raw body",
+    );
+  });
+
+  it("isolates deduplication hashes per tenant userId", async () => {
+    const body = "shared policy markdown";
+    const first = await models.saveUploadedScrappedFile(
+      [{ name: "policy.md", data: body }],
+      "u-1",
+    );
+    const second = await models.saveUploadedScrappedFile(
+      [{ name: "policy.md", data: body }],
+      "u-2",
+    );
+    const repeat = await models.saveUploadedScrappedFile(
+      [{ name: "copy.md", data: body }],
+      "u-1",
+    );
+
+    expect(first.ingested).toEqual(["policy.md"]);
+    expect(second.ingested).toEqual(["policy.md"]);
+    expect(first.documentIds[0]).not.toBe(second.documentIds[0]);
+    expect(repeat.skippedDuplicates).toEqual(["copy.md"]);
+    expect(await db.selectFrom("documents").selectAll().execute()).toHaveLength(
+      2,
+    );
+  });
+
+  it("supports extensions: null and '*' for extensionless titles and rejects all on []", async () => {
+    const withNull = await models.saveUploadedScrappedFile(
+      [{ name: "Pricing — Acme", data: "tier details" }],
+      "u-1",
+      { extensions: null },
+    );
+    const withWildcard = await models.saveUploadedScrappedFile(
+      [{ name: "https://acme.test/faq", data: "faq details" }],
+      "u-1",
+      { extensions: "*" },
+    );
+    const withEmpty = await models.saveUploadedScrappedFile(
+      [{ name: "blocked.md", data: "never ingested" }],
+      "u-1",
+      { extensions: [] },
+    );
+
+    expect(withNull.ingested).toEqual(["Pricing — Acme"]);
+    expect(withNull.documentIds).toHaveLength(1);
+    expect(withWildcard.ingested).toEqual(["https://acme.test/faq"]);
+    expect(withWildcard.documentIds).toHaveLength(1);
+    expect(withEmpty.ingested).toEqual([]);
+    expect(withEmpty.errors).toEqual([
+      "Skipped blocked.md: Unsupported file type",
+    ]);
+  });
+
+  it("forwards per-source jsonData into prepare.formatter and prepare.chunkMeta with fallback to options.jsonData", async () => {
+    const observed: {
+      title: string;
+      url: string;
+      chunkIndex: number;
+    }[] = [];
+
+    const results = await models.saveUploadedScrappedFile(
+      [
+        {
+          name: "Page One",
+          data: "body one",
+          jsonData: { url: "https://a.test/one" },
+        },
+        {
+          name: "Page Two",
+          data: "body two",
+        },
+      ],
+      "u-1",
+      {
+        extensions: null,
+        jsonData: { url: "https://fallback.test" },
+        prepare: {
+          formatter: (title, raw, json) => `[${json.url}] ${title}: ${raw}`,
+          chunkMeta: (_text, chunkIndex, json) => ({
+            url: json.url,
+            chunkIndex,
+          }),
+        },
+        filter: (prepared) => {
+          for (const chunk of prepared.chunks) {
+            observed.push({
+              title: prepared.title,
+              url: chunk.customFields?.url ?? "",
+              chunkIndex: chunk.customFields?.chunkIndex ?? -1,
+            });
+          }
+          return prepared.chunks;
+        },
+      },
+    );
+
+    expect(results.ingested).toEqual(["Page One", "Page Two"]);
+    expect(results.documentIds).toHaveLength(2);
+    expect(observed).toEqual([
+      { title: "Page One", url: "https://a.test/one", chunkIndex: 0 },
+      { title: "Page Two", url: "https://fallback.test", chunkIndex: 0 },
+    ]);
+
+    const docs = await db
+      .selectFrom("documents")
+      .select(["title", "raw_content"])
+      .orderBy("id", "asc")
+      .execute();
+    expect(docs).toEqual([
+      { title: "Page One", raw_content: "[https://a.test/one] Page One: body one" },
+      {
+        title: "Page Two",
+        raw_content: "[https://fallback.test] Page Two: body two",
+      },
+    ]);
+  });
+
+  it("skips persisting documents when filter returns empty or body is blank", async () => {
+    const results = await models.saveUploadedScrappedFile(
+      [
+        { name: "dropped.md", data: "irrelevant content" },
+        { name: "blank.md", data: "   \n\t  " },
+        { name: "kept.md", data: "useful content" },
+      ],
+      "u-1",
+      {
+        filter: (prepared) =>
+          prepared.title === "dropped.md" ? [] : prepared.chunks,
+      },
+    );
+
+    const docs = await db
+      .selectFrom("documents")
+      .select(["id", "title"])
+      .execute();
+    expect(docs).toHaveLength(1);
+    expect(docs[0].title).toBe("kept.md");
+    expect(results).toEqual({
+      ingested: ["kept.md"],
+      documentIds: [docs[0].id],
+      skippedDuplicates: [],
+      skippedFiltered: ["dropped.md", "blank.md"],
+      errors: [],
+    });
+  });
+
+  it("re-indexes filtered and reordered chunks densely so readToolDocument pagination stays contiguous", async () => {
+    const body = [
+      "alpha block zero",
+      "bravo block one",
+      "charlie block two",
+      "delta block three",
+    ].join("\n\n");
+
+    const results = await models.saveUploadedScrappedFile(
+      [{ name: "reordered.md", data: body }],
+      "u-1",
+      {
+        batchSize: 1,
+        prepare: { maxTokens: 5, overlapTokens: 0 },
+        filter: (prepared) => {
+          expect(prepared.chunks.length).toBeGreaterThanOrEqual(4);
+          return [prepared.chunks[3], prepared.chunks[1]];
+        },
+      },
+    );
+
+    const documentId = results.documentIds[0];
+    const stored = await db
+      .selectFrom("document_chunks")
+      .select(["chunk_index", "chunk_text"])
+      .where("document_id", "=", documentId)
+      .orderBy("chunk_index", "asc")
+      .execute();
+
+    expect(stored.map((row) => row.chunk_index)).toEqual([0, 1]);
+    expect(stored.map((row) => row.chunk_text)).toEqual([
+      "delta block three",
+      "bravo block one",
+    ]);
+
+    const firstPage = await models.readToolDocument("u-1", {
+      documentId,
+      chunkStart: 0,
+      chunkEnd: 0,
+    });
+    expect(firstPage).toMatchObject({
+      chunkCount: 2,
+      nextChunkStart: 1,
+      chunks: [{ index: 0, content: "delta block three" }],
+    });
+
+    const secondPage = await models.readToolDocument("u-1", {
+      documentId,
+      chunkStart: 1,
+      chunkEnd: 1,
+    });
+    expect(secondPage).toMatchObject({
+      chunkCount: 2,
+      nextChunkStart: null,
+      chunks: [{ index: 1, content: "bravo block one" }],
+    });
+  });
+
+  it("wires prepare.chunkMeta into filterAdaptiveChunks with cross-page deduplication and authority bypass", async () => {
+    const query = "pricing enterprise plan";
+    const queryVector = embeddingVector(query, DIMENSIONS);
+    const sharedClaim = query;
+    const accumulatedMatchingVectors: number[][] = [];
+
+    const results = await models.saveUploadedScrappedFile(
+      [
+        {
+          name: "Blog Summary",
+          data: sharedClaim,
+          jsonData: { url: "https://blog.acme.test/post", authoritative: false },
+        },
+        {
+          name: "Duplicate Mirror",
+          data: `${sharedClaim}\n`,
+          jsonData: {
+            url: "https://mirror.acme.test/copy",
+            authoritative: false,
+          },
+        },
+        {
+          name: "Official Docs",
+          data: `${sharedClaim}  `,
+          jsonData: {
+            url: "https://docs.acme.test/pricing",
+            authoritative: true,
+          },
+        },
+      ],
+      "u-1",
+      {
+        extensions: null,
+        prepare: {
+          chunkMeta: (_text, index, json) => ({
+            url: json.url,
+            authoritative: json.authoritative,
+            chunkIndex: index,
+          }),
+        },
+        filter: async (prepared) => {
+          const filtered = await filterAdaptiveChunks(
+            queryVector,
+            prepared.chunks,
+            accumulatedMatchingVectors,
+            {
+              candidateLimit: 10,
+              minCoverage: 0.9,
+              duplicateThreshold: 0.95,
+              embeddingConcurrency: 4,
+              byPassAuthorityDedupe: (chunk) =>
+                chunk.customFields?.authoritative === true,
+            },
+          );
+          accumulatedMatchingVectors.push(...filtered.newMatchingVectors);
+          return filtered.acceptedChunks;
+        },
+      },
+    );
+
+    expect(results.ingested).toEqual(["Blog Summary", "Official Docs"]);
+    expect(results.documentIds).toHaveLength(2);
+    expect(results.skippedFiltered).toEqual(["Duplicate Mirror"]);
+    expect(results.skippedDuplicates).toEqual([]);
+    expect(results.errors).toEqual([]);
+    expect(accumulatedMatchingVectors).toHaveLength(2);
+
+    const persisted = await db
+      .selectFrom("documents")
+      .select(["id", "title"])
+      .orderBy("id", "asc")
+      .execute();
+    expect(persisted.map((d) => d.title)).toEqual([
+      "Blog Summary",
+      "Official Docs",
+    ]);
+    expect(persisted.map((d) => d.id)).toEqual(results.documentIds);
+  });
+
+  it("handles concurrent duplicate insertion and filter errors per file", async () => {
+    const results = await models.saveUploadedScrappedFile(
+      [
+        { name: "raced.md", data: "concurrent body" },
+        { name: "exploding.md", data: "throws in filter" },
+        { name: "ok.md", data: "succeeds after error" },
+      ],
+      "u-1",
+      {
+        filter: async (prepared) => {
+          if (prepared.title === "raced.md") {
+            // Simulate a concurrent writer persisting the same document before
+            // savePreparedDocument runs.
+            await models.savePreparedDocument(
+              {
+                title: "already there",
+                fullContent: prepared.fullContent,
+                chunks: prepared.chunks,
+              },
+              "u-1",
+            );
+            return prepared.chunks;
+          }
+          if (prepared.title === "exploding.md") {
+            throw new Error("filter boom");
+          }
+          return prepared.chunks;
+        },
+      },
+    );
+
+    expect(results.ingested).toEqual(["ok.md"]);
+    expect(results.documentIds).toHaveLength(1);
+    expect(results.skippedDuplicates).toEqual(["raced.md"]);
+    expect(results.errors).toEqual(["Failed exploding.md"]);
+  });
+});
+
+describe("savePreparedDocument", () => {
+  it("persists already-embedded chunks without re-embedding and densely re-indexes across batches", async () => {
+    const prepared = await prepareScrape(
+      "Prepared Guide",
+      "part one\n\npart two\n\npart three",
+      { url: "https://docs.acme.test" },
+      { maxTokens: 4, overlapTokens: 0 },
+    );
+    const embeddingCallsAfterPrepare = embedding.inputs.length;
+    expect(prepared.chunks.length).toBeGreaterThanOrEqual(3);
+
+    const selected = [prepared.chunks[2], prepared.chunks[0]];
+    const saved = await models.savePreparedDocument(
+      {
+        title: prepared.title,
+        fullContent: prepared.fullContent,
+        chunks: selected,
+      },
+      "u-1",
+      { batchSize: 1 },
+    );
+
+    const storedDoc = await db
+      .selectFrom("documents")
+      .select(["id", "title", "user_id"])
+      .executeTakeFirstOrThrow();
+    expect(saved).toEqual({
+      status: "ingested",
+      documentId: storedDoc.id,
+      chunkCount: 2,
+    });
+    expect(storedDoc.title).toBe("Prepared Guide");
+    expect(storedDoc.user_id).toBe("u-1");
+    // No extra embedding requests were made during persistence.
+    expect(embedding.inputs.length).toBe(embeddingCallsAfterPrepare);
+
+    const storedChunks = await db
+      .selectFrom("document_chunks")
+      .select(["chunk_index", "chunk_text"])
+      .where("document_id", "=", saved.documentId)
+      .orderBy("chunk_index", "asc")
+      .execute();
+    expect(storedChunks).toEqual([
+      { chunk_index: 0, chunk_text: selected[0].chunkText },
+      { chunk_index: 1, chunk_text: selected[1].chunkText },
+    ]);
+  });
+
+  it("returns empty without touching the database when chunks is empty", async () => {
+    const saved = await models.savePreparedDocument(
+      { title: "Empty", fullContent: "ignored", chunks: [] },
+      "u-1",
+    );
+
+    expect(saved).toEqual({
+      documentId: null,
+      status: "empty",
+      chunkCount: 0,
+    });
+    expect(await db.selectFrom("documents").selectAll().execute()).toEqual([]);
+  });
+
+  it("deduplicates by owner-scoped fullContent hash and supports custom contentHash or omitted userId", async () => {
+    const chunk = { chunkIndex: 0, chunkText: "hello", embedding: axis(0) };
+
+    const first = await models.savePreparedDocument(
+      { title: "Doc A", fullContent: "same text", chunks: [chunk] },
+      "u-1",
+    );
+    const dupSameUser = await models.savePreparedDocument(
+      { title: "Doc B", fullContent: "same text", chunks: [chunk] },
+      "u-1",
+    );
+    const otherUser = await models.savePreparedDocument(
+      { title: "Doc C", fullContent: "same text", chunks: [chunk] },
+      "u-2",
+    );
+    const unscoped = await models.savePreparedDocument({
+      title: "Public Doc",
+      fullContent: "same text",
+      chunks: [chunk],
+    });
+    const customHashDup = await models.savePreparedDocument(
+      { title: "Custom Hash 1", fullContent: "unique body 1", chunks: [chunk] },
+      "u-1",
+      { contentHash: "explicit-hash" },
+    );
+    const customHashSecond = await models.savePreparedDocument(
+      { title: "Custom Hash 2", fullContent: "unique body 2", chunks: [chunk] },
+      "u-1",
+      { contentHash: "explicit-hash" },
+    );
+
+    expect(first.status).toBe("ingested");
+    expect(dupSameUser).toEqual({
+      documentId: null,
+      status: "duplicate",
+      chunkCount: 0,
+    });
+    expect(otherUser.status).toBe("ingested");
+    expect(unscoped.status).toBe("ingested");
+    expect(customHashDup.status).toBe("ingested");
+    expect(customHashSecond).toEqual({
+      documentId: null,
+      status: "duplicate",
+      chunkCount: 0,
+    });
+    expect(await db.selectFrom("documents").selectAll().execute()).toHaveLength(
+      4,
     );
   });
 });

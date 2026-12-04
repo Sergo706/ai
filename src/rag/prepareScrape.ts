@@ -45,11 +45,12 @@ export interface PrepareScrapeOptions<T, C> {
    * Metadata for one chunk, resolved per chunk.
    *
    * Return whatever the host stores alongside a chunk (a source URL, a row of
-   * the scraped JSON, a heading path). Called with the chunk's text and its
-   * zero-based ordinal, so chunks from different places can be labelled
-   * individually. Omit it and chunks carry no `customFields`.
+   * the scraped JSON, a heading path). Called with the chunk's text, its
+   * zero-based ordinal, and the document's `jsonData`, so chunks from different
+   * sources or positions can be labelled individually. Omit it and chunks carry
+   * no `customFields`.
    */
-  chunkMeta?: (chunkText: string, chunkIndex: number) => C;
+  chunkMeta?: (chunkText: string, chunkIndex: number, jsonData: T) => C;
 }
 
 /**
@@ -126,7 +127,7 @@ export async function prepareScrape<T, C = undefined>(
             chunkText,
             embedding,
             ...(chunkMeta
-              ? { customFields: chunkMeta(chunkText, chunkIndex) }
+              ? { customFields: chunkMeta(chunkText, chunkIndex, jsonData) }
               : {}),
           };
         }),

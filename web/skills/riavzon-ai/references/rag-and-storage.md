@@ -46,16 +46,57 @@ const prepared = await prepareScrape(
 );
 ```
 
-## Ingest Files with Deduplication (`saveUploadedScrappedFile`)
+## Ingest Files with Deduplication (`saveUploadedScrappedFile` & `savePreparedDocument`)
 
-`saveUploadedScrappedFile()` hashes content with SHA-256 to avoid duplicate ingestion per tenant, chunks text, generates embeddings, and inserts into `documents` + `document_chunks`.
+`saveUploadedScrappedFile()` hashes content with an owner-scoped SHA-256 hash before embedding to avoid duplicate ingestion per tenant, chunks and embeds via `prepareScrape()`, runs an optional `filter(prepared)` hook (for example `filterAdaptiveChunks()`), and delegates persistence to `savePreparedDocument()` (which stores dense sequential `chunk_index` values `0..n-1` and skips empty filtered documents). Pass `extensions: null` or `"*"` for crawled page titles or URLs without `.md`/`.txt` extensions.
 
 ```ts
-import { saveUploadedScrappedFile, readPdf } from "@riavzon/ai";
+import {
+  filterAdaptiveChunks,
+  generateEmbedding,
+  readPdf,
+  savePreparedDocument,
+  saveUploadedScrappedFile,
+} from "@riavzon/ai";
 
 const pdfMarkdown = await readPdf({ fileBuffer: pdfBuffer });
 const saved = await saveUploadedScrappedFile(
   [{ name: "handbook.md", data: pdfMarkdown }],
+  userId,
+);
+
+// Or plug filterAdaptiveChunks directly into saveUploadedScrappedFile:
+const queryVector = await generateEmbedding("pricing");
+const seenVectors: number[][] = [];
+const crawled = await saveUploadedScrappedFile(
+  [{ name: "Pricing Page", data: markdownText, jsonData: { url } }],
+  userId,
+  {
+    extensions: null,
+    prepare: {
+      chunkMeta: (_text, index, json) => ({ url: json.url, index }),
+    },
+    filter: async (prepared) => {
+      const filtered = await filterAdaptiveChunks(
+        queryVector,
+        prepared.chunks,
+        seenVectors,
+        {
+          candidateLimit: 12,
+          minCoverage: 0.45,
+          duplicateThreshold: 0.88,
+          embeddingConcurrency: 6,
+        },
+      );
+      seenVectors.push(...filtered.newMatchingVectors);
+      return filtered.acceptedChunks;
+    },
+  },
+);
+
+// Or persist chunks already prepared + filtered elsewhere without re-embedding:
+const persisted = await savePreparedDocument(
+  { title: prepared.title, fullContent: prepared.fullContent, chunks: prepared.chunks },
   userId,
 );
 ```

@@ -36,8 +36,12 @@ export {
   saveUserMessage,
 } from "./saveMessages";
 export {
+  savePreparedDocument,
   saveUploadedScrappedFile,
   type Results,
+  type SavePreparedDocumentInput,
+  type SavePreparedDocumentOptions,
+  type SavePreparedDocumentResult,
   type SaveUploadedScrappedFileOptions,
   type UploadSource,
   type UploadSources,

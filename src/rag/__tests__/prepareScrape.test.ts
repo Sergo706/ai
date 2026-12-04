@@ -99,7 +99,7 @@ describe("prepareScrape", () => {
     );
   });
 
-  it("labels each chunk with chunkMeta's return value", async () => {
+  it("labels each chunk with chunkMeta's return value including jsonData", async () => {
     const body = "first block of text\n\nsecond block of text";
 
     const result = await prepareScrape(
@@ -110,7 +110,8 @@ describe("prepareScrape", () => {
         maxTokens: 10,
         overlapTokens: 0,
         embeddingConcurrency: 1,
-        chunkMeta: (chunkText, chunkIndex) => ({
+        chunkMeta: (chunkText, chunkIndex, json) => ({
+          source: json.source,
           chunkIndex,
           length: chunkText.length,
         }),
@@ -120,6 +121,7 @@ describe("prepareScrape", () => {
     expect(result.chunks.length).toBeGreaterThan(0);
     for (const chunk of result.chunks) {
       expect(chunk.customFields).toEqual({
+        source: "https://a.com",
         chunkIndex: chunk.chunkIndex,
         length: chunk.chunkText.length,
       });
