@@ -162,7 +162,6 @@ async function readSource<T>(
   pdfOptions: Omit<ReadPdfParams, "fileBuffer"> | undefined,
   warnMissingExceljs: (filename: string) => void,
 ): Promise<{ filename: string; text: string; jsonData?: T }> {
-  
   if (!("data" in source)) {
     const buffer = Buffer.from(await source.arrayBuffer());
     const text = await extractBinaryText(

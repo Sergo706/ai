@@ -1134,8 +1134,12 @@ describe("saveUploadedScrappedFile", () => {
       .where("id", "=", limited.documentIds[0])
       .execute();
     expect(storedLimited.raw_content).toContain("Page one mitigation details.");
-    expect(storedLimited.raw_content).not.toContain("Page two secret appendix.");
-    expect(storedLimited.raw_content).not.toContain("Title: Security Tradeoffs");
+    expect(storedLimited.raw_content).not.toContain(
+      "Page two secret appendix.",
+    );
+    expect(storedLimited.raw_content).not.toContain(
+      "Title: Security Tradeoffs",
+    );
   });
 
   it("extracts Markdown tables from binary XLSX and CSV uploads, including extensionless MIME fallback with extensions: '*'", async () => {
@@ -1156,7 +1160,13 @@ describe("saveUploadedScrappedFile", () => {
           action: "add",
           dimensions: [595, 842],
           items: [
-            { type: "text", x: 40, y: 780, text: "Extensionless PDF body", size: 12 },
+            {
+              type: "text",
+              x: 40,
+              y: 780,
+              text: "Extensionless PDF body",
+              size: 12,
+            },
           ],
         },
       ],
@@ -1195,9 +1205,13 @@ describe("saveUploadedScrappedFile", () => {
     );
     form.append(
       "files",
-      new File([new Uint8Array(Buffer.from("plain text note", "utf-8"))], "blob-note", {
-        type: "text/plain",
-      }),
+      new File(
+        [new Uint8Array(Buffer.from("plain text note", "utf-8"))],
+        "blob-note",
+        {
+          type: "text/plain",
+        },
+      ),
     );
 
     const results = await models.saveUploadedScrappedFile(form, "u-1", {
@@ -1234,7 +1248,10 @@ describe("saveUploadedScrappedFile", () => {
     expect(rows[2].title).toBe("blob-pdf");
     expect(rows[2].raw_content).toContain("Extensionless PDF body");
 
-    expect(rows[3]).toEqual({ title: "blob-note", raw_content: "plain text note" });
+    expect(rows[3]).toEqual({
+      title: "blob-note",
+      raw_content: "plain text note",
+    });
   });
 
   it("bypasses binary parsers for direct string sources even with extensions: '*' and binary filenames", async () => {
@@ -1279,7 +1296,10 @@ describe("saveUploadedScrappedFile", () => {
       [
         { name: "corrupt.pdf", data: Buffer.from("not a valid pdf", "utf-8") },
         { name: "corrupt.xlsx", data: Buffer.from("not a valid zip", "utf-8") },
-        { name: "corrupt.csv", data: Buffer.from('a,b\n"unterminated', "utf-8") },
+        {
+          name: "corrupt.csv",
+          data: Buffer.from('a,b\n"unterminated', "utf-8"),
+        },
         { name: "healthy.md", data: "clean markdown" },
       ],
       "u-1",
