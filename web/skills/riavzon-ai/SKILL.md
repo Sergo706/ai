@@ -24,7 +24,7 @@ description: Build AI agents, custom and MCP tools, hybrid RAG pipelines, and SS
 | Redis cache / cross-replica runs / file tools                                                                              | `ioredis`                      |
 | Built-in `calculator`                                                                                                      | `mathjs`                       |
 | Built-in `currencies_convertor`                                                                                            | `easy-currencies`              |
-| Built-in `create_styled_spreadsheet` / XLSX & CSV readers / binary `saveUploadedScrappedFile()` | `exceljs` |
+| Built-in `create_styled_spreadsheet` / XLSX & CSV readers / binary `saveUploadedScrappedFile()`                            | `exceljs`                      |
 | Built-in `pdf_creator` / `createPdf()`                                                                                     | `pdf-lib`, `@pdf-lib/fontkit`  |
 | Built-in `extractor` / `extractWithSummarize()` / `extractManyWithSummarize()` / `summarizeWithLlm()` / `withLlmSummary()` | `@steipete/summarize-core`     |
 | Built-in `get_current_datetime` / `search_db` / `list_documents` / `get_document`                                          | Core + DB peer only            |

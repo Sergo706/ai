@@ -48,7 +48,7 @@ const prepared = await prepareScrape(
 );
 ```
 
-- For asymmetric retrieval models (Jina v5, Nomic Embed, E5), set optional `embeddingConfig.queryPrefix` and `embeddingConfig.documentPrefix` verbatim (including any trailing space or newline; empty and whitespace-only values are ignored). 
+- For asymmetric retrieval models (Jina v5, Nomic Embed, E5), set optional `embeddingConfig.queryPrefix` and `embeddingConfig.documentPrefix` verbatim (including any trailing space or newline; empty and whitespace-only values are ignored).
 
 `generateEmbedding(text, "query")` (the default) and `searchDbDocs()` prepend `queryPrefix`; `generateEmbedding(text, "document")` and `prepareScrape()` prepend `documentPrefix` while leaving stored `chunkText` and `fullContent` unprefixed; `generateMatchingEmbedding()` ignores both.
 
