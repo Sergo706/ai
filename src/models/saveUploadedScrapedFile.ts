@@ -81,9 +81,7 @@ export type UploadSource<T = unknown> =
     };
 
 /** A form submission, or an explicit list of sources. */
-export type UploadSources<T = unknown> =
-  | FormData
-  | readonly UploadSource<T>[];
+export type UploadSources<T = unknown> = FormData | readonly UploadSource<T>[];
 
 function hashDocumentContent(content: string, userId?: string): string {
   return userId !== undefined
@@ -326,7 +324,10 @@ export async function saveUploadedScrappedFile<T = unknown, C = undefined>(
       );
 
       if (saved.status === "empty") {
-        log.debug({ filename }, "Document skipped: zero chunks after filtering");
+        log.debug(
+          { filename },
+          "Document skipped: zero chunks after filtering",
+        );
         results.skippedFiltered.push(filename);
         continue;
       }

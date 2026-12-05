@@ -810,7 +810,10 @@ describe("saveUploadedScrappedFile", () => {
       .orderBy("id", "asc")
       .execute();
     expect(docs).toEqual([
-      { title: "Page One", raw_content: "[https://a.test/one] Page One: body one" },
+      {
+        title: "Page One",
+        raw_content: "[https://a.test/one] Page One: body one",
+      },
       {
         title: "Page Two",
         raw_content: "[https://fallback.test] Page Two: body two",
@@ -916,7 +919,10 @@ describe("saveUploadedScrappedFile", () => {
         {
           name: "Blog Summary",
           data: sharedClaim,
-          jsonData: { url: "https://blog.acme.test/post", authoritative: false },
+          jsonData: {
+            url: "https://blog.acme.test/post",
+            authoritative: false,
+          },
         },
         {
           name: "Duplicate Mirror",

@@ -96,7 +96,11 @@ const crawled = await saveUploadedScrappedFile(
 
 // Or persist chunks already prepared + filtered elsewhere without re-embedding:
 const persisted = await savePreparedDocument(
-  { title: prepared.title, fullContent: prepared.fullContent, chunks: prepared.chunks },
+  {
+    title: prepared.title,
+    fullContent: prepared.fullContent,
+    chunks: prepared.chunks,
+  },
   userId,
 );
 ```
