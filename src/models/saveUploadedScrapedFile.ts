@@ -4,6 +4,12 @@ import { toVec } from "../db/utils";
 import { prepareScrape, type PrepareScrapeOptions } from "../rag/prepareScrape";
 import type { PreparedChunk, PreparedScrape } from "../types/PrepareScrape";
 import { generateHash } from "../utils/hash";
+import { readPdf } from "../utils/pdfManipulation";
+import {
+  readCsvToMarkdown,
+  readXlsxToMarkdown,
+} from "../utils/spreadsheetsManipulation";
+import type { ReadPdfParams } from "../utils/types/PdfManipulation";
 
 /** What an upload run did. */
 export interface Results {
@@ -94,21 +100,91 @@ function isAllowedExtension(
   extensions: readonly string[] | "*" | null,
 ): boolean {
   if (extensions === null || extensions === "*") return true;
-  return extensions.some((ext) => filename.endsWith(ext));
+  const lower = filename.toLowerCase();
+  return extensions.some((ext) => lower.endsWith(ext.toLowerCase()));
+}
+
+type BinaryKind = "pdf" | "xlsx" | "csv" | "text";
+
+function detectBinaryKind(filename: string, mimeType?: string): BinaryKind {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (lower.endsWith(".xlsx")) return "xlsx";
+  if (lower.endsWith(".csv")) return "csv";
+
+  const mime = (mimeType ?? "").split(";")[0].trim().toLowerCase();
+  if (mime === "application/pdf") return "pdf";
+  if (mime.includes("spreadsheetml")) return "xlsx";
+  if (mime === "text/csv") return "csv";
+
+  return "text";
+}
+
+function toBuffer(data: Uint8Array | Buffer): Buffer {
+  return Buffer.isBuffer(data)
+    ? data
+    : Buffer.from(data.buffer, data.byteOffset, data.byteLength);
+}
+
+async function extractBinaryText(
+  buffer: Buffer,
+  filename: string,
+  mimeType: string | undefined,
+  pdfOptions: Omit<ReadPdfParams, "fileBuffer"> | undefined,
+  warnMissingExceljs: (filename: string) => void,
+): Promise<string> {
+  const kind = detectBinaryKind(filename, mimeType);
+  if (kind === "pdf") {
+    return readPdf({ fileBuffer: buffer, ...pdfOptions });
+  }
+  if (kind === "xlsx") {
+    return readXlsxToMarkdown(buffer);
+  }
+  if (kind === "csv") {
+    try {
+      return await readCsvToMarkdown(buffer);
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        err.message.startsWith('Optional dependency "exceljs"')
+      ) {
+        warnMissingExceljs(filename);
+        return buffer.toString("utf-8");
+      }
+      throw err;
+    }
+  }
+  return buffer.toString("utf-8");
 }
 
 async function readSource<T>(
   source: UploadSource<T>,
+  pdfOptions: Omit<ReadPdfParams, "fileBuffer"> | undefined,
+  warnMissingExceljs: (filename: string) => void,
 ): Promise<{ filename: string; text: string; jsonData?: T }> {
+  
   if (!("data" in source)) {
-    return {
-      filename: source.name,
-      text: Buffer.from(await source.arrayBuffer()).toString("utf-8"),
-    };
+    const buffer = Buffer.from(await source.arrayBuffer());
+    const text = await extractBinaryText(
+      buffer,
+      source.name,
+      source.type,
+      pdfOptions,
+      warnMissingExceljs,
+    );
+    return { filename: source.name, text };
   }
   const { name, data, jsonData } = source;
-  const text =
-    typeof data === "string" ? data : Buffer.from(data).toString("utf-8");
+  if (typeof data === "string") {
+    return { filename: name, text: data, jsonData };
+  }
+  const text = await extractBinaryText(
+    toBuffer(data),
+    name,
+    undefined,
+    pdfOptions,
+    warnMissingExceljs,
+  );
   return { filename: name, text, jsonData };
 }
 
@@ -228,11 +304,23 @@ export interface SaveUploadedScrappedFileOptions<T = unknown, C = undefined> {
   /** Chunks per insert statement. Defaults to 100. */
   batchSize?: number;
   /**
-   * Accepted file extensions. Defaults to `[".md", ".txt"]`.
-   * Pass `null` or `"*"` to accept any source name (for example crawled page
-   * titles or URLs without file extensions).
+   * Accepted file extensions (matched case-insensitively). Defaults to
+   * `[".md", ".txt"]`.
+   *
+   * Include `".pdf"`, `".xlsx"`, or `".csv"` (or pass `null` / `"*"`) to accept
+   * those formats: binary `File`, `Buffer`, and `Uint8Array` inputs are parsed
+   * automatically via {@link readPdf}, {@link readXlsxToMarkdown} (requires the
+   * optional `exceljs` peer), and {@link readCsvToMarkdown} (falls back to raw
+   * UTF-8 text when `exceljs` is not installed). Other formats are decoded as
+   * UTF-8 text only. Direct `string` sources always bypass binary parsing and
+   * require no optional peers.
    */
   extensions?: readonly string[] | "*" | null;
+  /**
+   * Options forwarded to {@link readPdf} when ingesting binary `.pdf` sources
+   * (`maxPages`, `includeMetadata`). Defaults to all pages with metadata.
+   */
+  pdf?: Omit<ReadPdfParams, "fileBuffer">;
 }
 
 /**
@@ -283,7 +371,12 @@ export async function saveUploadedScrappedFile<T = unknown, C = undefined>(
     }
 
     try {
-      const read = await readSource(source);
+      const read = await readSource(source, options.pdf, (name) => {
+        log.warn(
+          { filename: name },
+          'Optional peer "exceljs" is not installed; ingesting CSV as raw UTF-8 text',
+        );
+      });
       const data = read.text;
       const documentHash = hashDocumentContent(data, userId);
 

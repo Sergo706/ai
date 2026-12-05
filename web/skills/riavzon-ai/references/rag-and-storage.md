@@ -46,26 +46,38 @@ const prepared = await prepareScrape(
 );
 ```
 
-## Ingest Files with Deduplication (`saveUploadedScrappedFile` & `savePreparedDocument`)
+## Ingest Files with Deduplication `saveUploadedScrappedFile` & `savePreparedDocument`
 
-`saveUploadedScrappedFile()` hashes content with an owner-scoped SHA-256 hash before embedding to avoid duplicate ingestion per tenant, chunks and embeds via `prepareScrape()`, runs an optional `filter(prepared)` hook (for example `filterAdaptiveChunks()`), and delegates persistence to `savePreparedDocument()` (which stores dense sequential `chunk_index` values `0..n-1` and skips empty filtered documents). Pass `extensions: null` or `"*"` for crawled page titles or URLs without `.md`/`.txt` extensions.
+`saveUploadedScrappedFile()` extracts text from binary `.pdf`, `.xlsx`, and `.csv` uploads, hashes content with an owner-scoped SHA-256 hash before embedding to avoid duplicate ingestion per tenant, chunks and embeds via `prepareScrape()`, runs an optional `filter(prepared)` hook (for example `filterAdaptiveChunks()`), and delegates persistence to `savePreparedDocument()` (which stores dense sequential `chunk_index` values `0..n-1` and skips empty filtered documents).
+
+- `extensions` defaults to `[".md", ".txt"]` (matched case-insensitively). Include `".pdf"`, `".xlsx"`, or `".csv"` to ingest binary documents/spreadsheets, or pass `extensions: null` or `"*"` for crawled page titles, URLs, or extensionless MIME-typed `File` uploads.
+
+- Binary `.pdf` uploads use `readPdf()` (configurable via `options.pdf`). Binary `.xlsx` and `.csv` uploads use optional peer `exceljs` via `readXlsxToMarkdown()` / `readCsvToMarkdown()`. When `exceljs` isn't installed, `.xlsx` fails per file, `.csv` warns and falls back to raw UTF-8 text, and all other binary formats decode as UTF-8 only.
+
+- Direct `string` sources (`{ name, data: string }`) bypass binary parsing completely — even with `extensions: "*"` or `null` and `.pdf`/`.xlsx`/`.csv` names — and require no optional peers.
 
 ```ts
 import {
   filterAdaptiveChunks,
   generateEmbedding,
-  readPdf,
   savePreparedDocument,
   saveUploadedScrappedFile,
 } from "@riavzon/ai";
 
-const pdfMarkdown = await readPdf({ fileBuffer: pdfBuffer });
+// Binary PDF/XLSX/CSV buffers or FormData uploads are extracted automatically:
 const saved = await saveUploadedScrappedFile(
-  [{ name: "handbook.md", data: pdfMarkdown }],
+  [
+    { name: "handbook.pdf", data: pdfBuffer },
+    { name: "pricing.xlsx", data: xlsxBuffer },
+  ],
   userId,
+  {
+    extensions: [".md", ".txt", ".pdf", ".xlsx", ".csv"],
+    pdf: { includeMetadata: true },
+  },
 );
 
-// Or plug filterAdaptiveChunks directly into saveUploadedScrappedFile:
+// Or pass direct strings with extensions: null / "*" (bypasses binary parsers) + filterAdaptiveChunks:
 const queryVector = await generateEmbedding("pricing");
 const seenVectors: number[][] = [];
 const crawled = await saveUploadedScrappedFile(

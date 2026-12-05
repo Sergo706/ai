@@ -1,14 +1,21 @@
-import { beforeEach, describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Kysely } from "kysely";
 import { aiClients, getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
 import { toVec } from "~/db/utils.js";
+import { libLog, libLogger } from "~~/test/test-utils/logger";
 import { truncateAll } from "~~/test/test-utils/services";
 import {
   embeddingFake,
   embeddingVector,
   installEmbeddingFake,
+  offlineClient,
 } from "~~/test/test-utils/streamLlm";
+import { createPdf } from "~/utils/pdfManipulation.js";
+import { generateStyledSpreadsheet } from "~/utils/spreadsheetsManipulation.js";
 import { fetchRelevantChunks } from "../getRelevantChunks.js";
 import { filterAdaptiveChunks } from "~/rag/filterAdaptiveChunks.js";
 import { prepareScrape } from "~/rag/prepareScrape.js";
@@ -1025,6 +1032,348 @@ describe("saveUploadedScrappedFile", () => {
     expect(results.documentIds).toHaveLength(1);
     expect(results.skippedDuplicates).toEqual(["raced.md"]);
     expect(results.errors).toEqual(["Failed exploding.md"]);
+  });
+
+  it("extracts text from binary PDF uploads (FormData, Buffer, Uint8Array), matches extensions case-insensitively, deduplicates, and forwards options.pdf", async () => {
+    const pdf = await createPdf({
+      metadata: { title: "Security Tradeoffs", author: "SecOps" },
+      pages: [
+        {
+          action: "add",
+          dimensions: [595, 842],
+          items: [
+            {
+              type: "text",
+              x: 40,
+              y: 780,
+              text: "Page one mitigation details.",
+              size: 14,
+            },
+          ],
+        },
+        {
+          action: "add",
+          dimensions: [595, 842],
+          items: [
+            {
+              type: "text",
+              x: 40,
+              y: 780,
+              text: "Page two secret appendix.",
+              size: 14,
+            },
+          ],
+        },
+      ],
+    });
+
+    // Reject .pdf under default [".md", ".txt"] extensions.
+    const rejected = await models.saveUploadedScrappedFile(
+      [{ name: "REPORT.PDF", data: pdf.buffer }],
+      "u-1",
+    );
+    expect(rejected).toEqual({
+      ingested: [],
+      documentIds: [],
+      skippedDuplicates: [],
+      skippedFiltered: [],
+      errors: ["Skipped REPORT.PDF: Unsupported file type"],
+    });
+
+    // Ingest via FormData with uppercase extension matched case-insensitively.
+    const form = new FormData();
+    form.append(
+      "files",
+      new File([new Uint8Array(pdf.buffer)], "REPORT.PDF", {
+        type: "application/pdf",
+      }),
+    );
+    const first = await models.saveUploadedScrappedFile(form, "u-1", {
+      extensions: [".md", ".txt", ".pdf"],
+    });
+    expect(first.ingested).toEqual(["REPORT.PDF"]);
+    expect(first.documentIds).toHaveLength(1);
+    expect(first.errors).toEqual([]);
+
+    const [storedFull] = await db
+      .selectFrom("documents")
+      .select(["title", "raw_content"])
+      .where("id", "=", first.documentIds[0])
+      .execute();
+    expect(storedFull.title).toBe("REPORT.PDF");
+    expect(storedFull.raw_content).toContain("Title: Security Tradeoffs");
+    expect(storedFull.raw_content).toContain("Page one mitigation details.");
+    expect(storedFull.raw_content).toContain("Page two secret appendix.");
+
+    // Same PDF bytes passed as a sliced Uint8Array (non-zero byteOffset) dedupe
+    // against the already-ingested extracted text.
+    const padded = new Uint8Array(pdf.buffer.length + 10);
+    padded.set(pdf.buffer, 4);
+    const view = padded.subarray(4, 4 + pdf.buffer.length);
+    const dup = await models.saveUploadedScrappedFile(
+      [{ name: "copy.pdf", data: view }],
+      "u-1",
+      { extensions: [".pdf"] },
+    );
+    expect(dup.skippedDuplicates).toEqual(["copy.pdf"]);
+    expect(dup.ingested).toEqual([]);
+
+    // Forwarding options.pdf limits extracted pages and omits the metadata block.
+    const limited = await models.saveUploadedScrappedFile(
+      [{ name: "first-page.pdf", data: pdf.buffer }],
+      "u-1",
+      {
+        extensions: [".pdf"],
+        pdf: { maxPages: 1, includeMetadata: false },
+      },
+    );
+    expect(limited.ingested).toEqual(["first-page.pdf"]);
+    const [storedLimited] = await db
+      .selectFrom("documents")
+      .select(["raw_content"])
+      .where("id", "=", limited.documentIds[0])
+      .execute();
+    expect(storedLimited.raw_content).toContain("Page one mitigation details.");
+    expect(storedLimited.raw_content).not.toContain("Page two secret appendix.");
+    expect(storedLimited.raw_content).not.toContain("Title: Security Tradeoffs");
+  });
+
+  it("extracts Markdown tables from binary XLSX and CSV uploads, including extensionless MIME fallback with extensions: '*'", async () => {
+    const xlsx = await generateStyledSpreadsheet(
+      [
+        { region: "US-East", revenue: 142000 },
+        { region: "EU-West", revenue: 98500 },
+      ],
+      { sheetName: "Q3", format: "xlsx" },
+    );
+    const csvBuffer = Buffer.from(
+      "service,status\nauth,healthy\nbilling,degraded\n",
+      "utf-8",
+    );
+    const pdf = await createPdf({
+      pages: [
+        {
+          action: "add",
+          dimensions: [595, 842],
+          items: [
+            { type: "text", x: 40, y: 780, text: "Extensionless PDF body", size: 12 },
+          ],
+        },
+      ],
+    });
+
+    const form = new FormData();
+    form.append(
+      "files",
+      new File([new Uint8Array(xlsx.buffer)], "Sales.XLSX", {
+        type: xlsx.mimeType,
+      }),
+    );
+    form.append(
+      "files",
+      new File([new Uint8Array(csvBuffer)], "services.csv", {
+        type: "text/csv; charset=utf-8",
+      }),
+    );
+    form.append(
+      "files",
+      new File([new Uint8Array(pdf.buffer)], "blob-pdf", {
+        type: "application/pdf",
+      }),
+    );
+    form.append(
+      "files",
+      new File([new Uint8Array(xlsx.buffer)], "blob-xlsx", {
+        type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+    );
+    form.append(
+      "files",
+      new File([new Uint8Array(csvBuffer)], "blob-csv", {
+        type: "text/csv; charset=utf-8",
+      }),
+    );
+    form.append(
+      "files",
+      new File([new Uint8Array(Buffer.from("plain text note", "utf-8"))], "blob-note", {
+        type: "text/plain",
+      }),
+    );
+
+    const results = await models.saveUploadedScrappedFile(form, "u-1", {
+      extensions: "*",
+    });
+
+    // blob-xlsx and blob-csv produce identical Markdown to Sales.XLSX / services.csv,
+    // so they deduplicate cleanly on the extracted Markdown.
+    expect(results.ingested).toEqual([
+      "Sales.XLSX",
+      "services.csv",
+      "blob-pdf",
+      "blob-note",
+    ]);
+    expect(results.skippedDuplicates).toEqual(["blob-xlsx", "blob-csv"]);
+    expect(results.errors).toEqual([]);
+
+    const rows = await db
+      .selectFrom("documents")
+      .select(["title", "raw_content"])
+      .orderBy("id", "asc")
+      .execute();
+
+    expect(rows[0].title).toBe("Sales.XLSX");
+    expect(rows[0].raw_content).toContain("| REGION | REVENUE |");
+    expect(rows[0].raw_content).toContain("| US-East | 142000 |");
+    expect(rows[0].raw_content).toContain("| EU-West | 98500 |");
+
+    expect(rows[1].title).toBe("services.csv");
+    expect(rows[1].raw_content).toBe(
+      "| service | status |\n| --- | --- |\n| auth | healthy |\n| billing | degraded |\n",
+    );
+
+    expect(rows[2].title).toBe("blob-pdf");
+    expect(rows[2].raw_content).toContain("Extensionless PDF body");
+
+    expect(rows[3]).toEqual({ title: "blob-note", raw_content: "plain text note" });
+  });
+
+  it("bypasses binary parsers for direct string sources even with extensions: '*' and binary filenames", async () => {
+    // Passing non-PDF / non-ZIP strings under .pdf/.xlsx/.csv names proves
+    // string sources bypass binary parsers without mocking: real readPdf /
+    // readXlsxToMarkdown would throw on plain strings and readCsvToMarkdown
+    // would rewrite CSV into a Markdown table.
+    const results = await models.saveUploadedScrappedFile(
+      [
+        { name: "already-extracted.pdf", data: "# Pre-extracted PDF text" },
+        { name: "already-table.xlsx", data: "| A |\n| --- |\n| 1 |" },
+        { name: "plain.csv", data: "a,b\n1,2" },
+      ],
+      "u-1",
+      { extensions: "*" },
+    );
+
+    expect(results.ingested).toEqual([
+      "already-extracted.pdf",
+      "already-table.xlsx",
+      "plain.csv",
+    ]);
+    expect(results.errors).toEqual([]);
+
+    const rows = await db
+      .selectFrom("documents")
+      .select(["title", "raw_content"])
+      .orderBy("id", "asc")
+      .execute();
+    expect(rows).toEqual([
+      {
+        title: "already-extracted.pdf",
+        raw_content: "# Pre-extracted PDF text",
+      },
+      { title: "already-table.xlsx", raw_content: "| A |\n| --- |\n| 1 |" },
+      { title: "plain.csv", raw_content: "a,b\n1,2" },
+    ]);
+  });
+
+  it("reports per-file errors for corrupt binary PDF/XLSX/CSV inputs without aborting healthy files", async () => {
+    const results = await models.saveUploadedScrappedFile(
+      [
+        { name: "corrupt.pdf", data: Buffer.from("not a valid pdf", "utf-8") },
+        { name: "corrupt.xlsx", data: Buffer.from("not a valid zip", "utf-8") },
+        { name: "corrupt.csv", data: Buffer.from('a,b\n"unterminated', "utf-8") },
+        { name: "healthy.md", data: "clean markdown" },
+      ],
+      "u-1",
+      { extensions: [".pdf", ".xlsx", ".csv", ".md"] },
+    );
+
+    expect(results.ingested).toEqual(["healthy.md"]);
+    expect(results.errors).toEqual([
+      "Failed corrupt.pdf",
+      "Failed corrupt.xlsx",
+      "Failed corrupt.csv",
+    ]);
+  });
+
+  it("falls back to UTF-8 for binary CSV and fails XLSX cleanly when optional peer exceljs is not installed", async () => {
+    const tempDir = mkdtempSync(join(tmpdir(), "ai-no-exceljs-"));
+    vi.resetModules();
+    vi.doMock("exceljs", () => {
+      throw new Error("Cannot find package 'exceljs'");
+    });
+
+    let isolatedDb: Kysely<Database> | undefined;
+    try {
+      const freshConfig = await import("~/config/config.js");
+      const freshIngestion = await import("../saveUploadedScrapedFile.js");
+
+      await freshConfig.configuration({
+        db: join(tempDir, "no-exceljs.db"),
+        redis: "memory",
+        openAiConfig: offlineClient(),
+        embeddingConfig: {
+          client: offlineClient(),
+          dimensions: DIMENSIONS,
+          matchingModel: "test-matching",
+          retrievalModel: "test-retrieval",
+        },
+        logger: libLogger,
+      });
+      installEmbeddingFake(
+        freshConfig.aiClients("embedding"),
+        embeddingFake(DIMENSIONS),
+      );
+      isolatedDb = freshConfig.getDb();
+
+      const results = await freshIngestion.saveUploadedScrappedFile(
+        [
+          {
+            name: "fallback.csv",
+            data: Buffer.from("col1,col2\nv1,v2", "utf-8"),
+          },
+          {
+            name: "missing-peer.xlsx",
+            data: Buffer.from("PK\x03\x04", "binary"),
+          },
+        ],
+        "u-1",
+        { extensions: [".csv", ".xlsx"] },
+      );
+
+      expect(results).toEqual({
+        ingested: ["fallback.csv"],
+        documentIds: [expect.any(Number)],
+        skippedDuplicates: [],
+        skippedFiltered: [],
+        errors: ["Failed missing-peer.xlsx"],
+      });
+
+      const stored = await isolatedDb
+        .selectFrom("documents")
+        .select(["title", "raw_content"])
+        .execute();
+      expect(stored).toEqual([
+        { title: "fallback.csv", raw_content: "col1,col2\nv1,v2" },
+      ]);
+
+      expect(libLog.warn).toHaveBeenCalledWith(
+        { filename: "fallback.csv" },
+        'Optional peer "exceljs" is not installed; ingesting CSV as raw UTF-8 text',
+      );
+      expect(libLog.error).toHaveBeenCalledWith(
+        expect.objectContaining({
+          err: expect.objectContaining({
+            message:
+              'Optional dependency "exceljs" is required for the spreadsheet tools. Install it with: npm install exceljs',
+          }),
+        }),
+        "Failed to digest file: missing-peer.xlsx",
+      );
+    } finally {
+      await isolatedDb?.destroy();
+      rmSync(tempDir, { recursive: true, force: true });
+      vi.doUnmock("exceljs");
+      vi.resetModules();
+    }
   });
 });
 
