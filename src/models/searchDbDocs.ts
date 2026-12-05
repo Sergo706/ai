@@ -5,10 +5,25 @@ import z from "zod";
 
 /** Validation for {@link searchDbDocs} arguments. */
 export const searchParams = z.object({
-  query: z.string().max(500),
-  limit: z.coerce.number(),
-  offset: z.coerce.number().default(0),
-  similarity: z.coerce.number().default(0.9),
+  query: z
+    .string()
+    .max(500)
+    .describe(
+      "Natural-language search query describing the topic or question (max 500 characters).",
+    ),
+  limit: z.coerce
+    .number()
+    .describe("Maximum number of matching chunks to return (integer 1–100)."),
+  offset: z.coerce
+    .number()
+    .default(0)
+    .describe("Zero-based offset for paginating past top hits (default 0)."),
+  similarity: z.coerce
+    .number()
+    .default(0.3)
+    .describe(
+      "Minimum cosine similarity threshold between 0 and 1 (default 0.3). Lower it (for example 0.15–0.25) when broadening a search; raise it (for example 0.5–0.7) for stricter matches.",
+    ),
 });
 
 /** The parsed arguments of {@link searchDbDocs}. */
@@ -17,18 +32,20 @@ export type SearchDbParams = z.infer<typeof searchParams>;
 /**
  * Search stored documents for chunks near a query.
  *
- * Embeds the query with the retrieval model, then returns the nearest chunks.
+ * Embeds the query with the retrieval model (applying
+ * `embeddingConfig.queryPrefix` when configured), then returns the nearest
+ * chunks.
  *
  * @param conf - Query text, page size, offset and minimum similarity.
  * @returns The matching chunks, or `ok: false` with a reason when none matched.
  * @example
  * ```ts
- * const hits = await searchDbDocs({ query: "pricing", limit: 5, offset: 0, similarity: 0.8 });
+ * const hits = await searchDbDocs({ query: "pricing", limit: 5, offset: 0, similarity: 0.3 });
  * ```
  */
 export async function searchDbDocs(conf: SearchDbParams, userId?: string) {
   const { query, limit, offset, similarity } = conf;
-  const embedding = await generateEmbedding(query);
+  const embedding = await generateEmbedding(query, "query");
 
   const res = await fetchRelevantChunks(
     embedding,

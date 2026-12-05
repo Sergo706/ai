@@ -57,8 +57,8 @@ export interface PrepareScrapeOptions<T, C> {
  * Turn a scrape into embedded, retrieval-ready chunks.
  *
  * Splits the text with token-aware overlap, embeds every chunk through
- * `embeddingConfig.retrievalModel`, and attaches the per-chunk metadata
- * `chunkMeta` returns.
+ * `embeddingConfig.retrievalModel` (applying `embeddingConfig.documentPrefix`
+ * when configured), and attaches the per-chunk metadata `chunkMeta` returns.
  *
  * @param title - Page or document title, stored with the scrape.
  * @param rawMarkdown - The scraped body.
@@ -110,7 +110,7 @@ export async function prepareScrape<T, C = undefined>(
       const preparedBatch = await Promise.all(
         chunkBatch.map(async (chunkText, offset): Promise<PreparedChunk<C>> => {
           const chunkIndex = startIndex + offset;
-          const embedding = await generateEmbedding(chunkText);
+          const embedding = await generateEmbedding(chunkText, "document");
 
           if (
             embedding.length !== embeddingConfig.dimensions ||

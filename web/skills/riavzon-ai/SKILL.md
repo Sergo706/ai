@@ -24,7 +24,7 @@ description: Build AI agents, custom and MCP tools, hybrid RAG pipelines, and SS
 | Redis cache / cross-replica runs / file tools                                                                              | `ioredis`                      |
 | Built-in `calculator`                                                                                                      | `mathjs`                       |
 | Built-in `currencies_convertor`                                                                                            | `easy-currencies`              |
-| Built-in `create_styled_spreadsheet` / XLSX & CSV readers                                                                  | `exceljs`                      |
+| Built-in `create_styled_spreadsheet` / XLSX & CSV readers / binary `saveUploadedScrappedFile()` | `exceljs` |
 | Built-in `pdf_creator` / `createPdf()`                                                                                     | `pdf-lib`, `@pdf-lib/fontkit`  |
 | Built-in `extractor` / `extractWithSummarize()` / `extractManyWithSummarize()` / `summarizeWithLlm()` / `withLlmSummary()` | `@steipete/summarize-core`     |
 | Built-in `get_current_datetime` / `search_db` / `list_documents` / `get_document`                                          | Core + DB peer only            |
@@ -46,13 +46,16 @@ await configuration({
     dimensions: 1536,
     matchingModel: "text-embedding-3-small",
     retrievalModel: "text-embedding-3-small",
-    // client: new OpenAI({ ... }) // optional separate provider/endpoint for embeddings
+    // client: new OpenAI({ ... }), // optional separate provider/endpoint for embeddings
+    // queryPrefix: "Query: ", // optional verbatim prefix for asymmetric retrieval queries
+    // documentPrefix: "Document: ", // optional verbatim prefix for asymmetric indexed chunks
   },
   redis: "memory", // default "memory" (MiniCache); pass an ioredis instance for multi-replica
 });
 ```
 
 - `openAiConfig` accepts any OpenAI-compatible `OpenAI` client (OpenAI, OpenRouter, LiteLLM, vLLM, or Ollama). Pass `embeddingConfig.client` to route embeddings to a different provider or local model.
+- For asymmetric retrieval models (such as Jina v5, Nomic Embed, or E5), set `embeddingConfig.queryPrefix` and `embeddingConfig.documentPrefix` verbatim (including any trailing space or newline; whitespace-only values are ignored). `prepareScrape()` applies `documentPrefix` while leaving stored chunk text unprefixed, `searchDbDocs()` applies `queryPrefix`, and `generateMatchingEmbedding()` ignores both.
 - Migrations run automatically during `configuration()`, creating `conversations`, `messages`, `documents`, `document_chunks`, and `runs` (plus `sqlite-vec` virtual tables or `pgvector` HNSW indexes).
 
 ## 2. Create and Run Agents (`createAgent`)
@@ -157,6 +160,6 @@ Always pair streams with `setSseHeaders()` (`text/event-stream`, `no-cache`, `X-
 ## Deep References (Load On Demand)
 
 - **[Tools, Built-ins, Caching & MCP](references/tools-and-mcp.md)** — All 9 built-in tools, `ToolSpec` factories, `ToolStreamPolicy`, `withToolCache`, `toolError()`, `limitTool`/`trackTool`, `createMcpToolset`, and standalone `executeToolLoop`.
-- **[RAG, Ingestion & Storage](references/rag-and-storage.md)** — Chunking, `prepareScrape`, embeddings, `saveUploadedScrappedFile`, `fetchRelevantChunks`, `filterAdaptiveChunks`, `listToolDocuments`, `readToolDocument`, file helpers, and Kysely models.
+- **[RAG, Ingestion & Storage](references/rag-and-storage.md)** — Chunking, `prepareScrape`, embeddings (`queryPrefix`/`documentPrefix`), `saveUploadedScrappedFile`, `savePreparedDocument`, `fetchRelevantChunks`, `filterAdaptiveChunks`, `listToolDocuments`, `readToolDocument`, file helpers, and Kysely models.
 - **[Streaming, HTTP Adapters & Tracing](references/streaming-and-http.md)** — Web Standard & Node.js HTTP SSE servers, typed frontend SSE consumer, `SseEvent` frames, `TraceCollector`, `TraceExtension`, and `createRequestAbort`.
 - For multi-stage `AgenticWorkflowLoop` and the durable `Run System` (leases, checkpoints, crash recovery, cross-replica SSE reattachment), load the companion **`riavzon-ai-workflows-and-runs`** skill.

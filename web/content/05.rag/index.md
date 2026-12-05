@@ -30,7 +30,7 @@ Raw Markdown / Files
 
 ## Two-model embedding support
 
-Many embedding families (such as Jina v5, Nomic, BGE, Cohere, and Voyage) ship separate models for document search and text matching. Configure both in `configuration()`:
+Many embedding families (such as Jina v5, Nomic, BGE, Cohere, and Voyage) ship separate models for document search and text matching. Configure both in `configuration()`. For asymmetric retrieval models that expect task prefixes, set optional `queryPrefix` and `documentPrefix` on `embeddingConfig` so `prepareScrape()` and `searchDbDocs()` apply them automatically:
 
 ```ts [src/ai-config.ts]
 import OpenAI from "openai";
@@ -43,6 +43,9 @@ await configuration({
     retrievalModel: "text-embedding-3-small", // Document chunks and RAG search queries
     matchingModel: "text-embedding-3-small", // Semantic cache, user messages, and chunk dedupe
     dimensions: 1536, // Verified on every embedding call
+    // Optional for asymmetric retrieval models (include trailing space or newline):
+    // queryPrefix: "Query: ",
+    // documentPrefix: "Document: ",
   },
 });
 ```

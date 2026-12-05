@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Kysely } from "kysely";
+import z from "zod";
 import { aiClients, getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
 import { toVec } from "~/db/utils.js";
@@ -311,8 +312,23 @@ describe("searchDbDocs", () => {
       query: "q",
       limit: 3,
       offset: 0,
-      similarity: 0.9,
+      similarity: 0.3,
     });
+  });
+
+  it("exposes parameter descriptions and 0.3 default similarity in JSON Schema", () => {
+    const schema = z.toJSONSchema(searchParams, { io: "input" }) as {
+      properties: Record<string, { description?: string; default?: unknown }>;
+    };
+
+    expect(schema.properties.query.description).toMatch(/search query/i);
+    expect(schema.properties.limit.description).toMatch(/1–100/);
+    expect(schema.properties.offset.description).toMatch(/offset/i);
+    expect(schema.properties.offset.default).toBe(0);
+    expect(schema.properties.similarity.description).toMatch(
+      /cosine similarity/i,
+    );
+    expect(schema.properties.similarity.default).toBe(0.3);
   });
 
   it("scopes searchDbDocs results when userId is provided", async () => {

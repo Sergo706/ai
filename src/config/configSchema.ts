@@ -112,6 +112,22 @@ export const configSchema = z.object({
     matchingModel: z.string(),
     /** Model used for document chunks and RAG search queries. */
     retrievalModel: z.string(),
+    /**
+     * Optional prefix prepended to search queries before calling `retrievalModel`.
+     *
+     * Useful for asymmetric retrieval models that expect task prefixes (for
+     * example `"Query: "` for Jina v5 or `"search_query: "` for Nomic). Omit
+     * for symmetric models.
+     */
+    queryPrefix: z.string().optional(),
+    /**
+     * Optional prefix prepended to document chunks before calling `retrievalModel`.
+     *
+     * Useful for asymmetric retrieval models that expect task prefixes (for
+     * example `"Document: "` for Jina v5 or `"search_document: "` for Nomic).
+     * Omit for symmetric models.
+     */
+    documentPrefix: z.string().optional(),
   }),
   /**
    * Where the package logs. Defaults to a console logger.

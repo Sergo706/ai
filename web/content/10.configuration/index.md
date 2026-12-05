@@ -113,7 +113,9 @@ Any `openai`-compatible SDK client (`chat.completions.create`) used for chat com
 - `retrievalModel: string` - Model for `generateEmbedding()`, used for document chunks and RAG search queries.
 - `matchingModel: string` - Model for `generateMatchingEmbedding()`, used for semantic caching, saved user messages, and chunk deduplication.
 - `client?: OpenAI` - Optional separate OpenAI-compatible client for embeddings. Falls back to your main OpenAI client when omitted.
-  :::
+- `queryPrefix?: string` - Optional prefix prepended verbatim to search queries in `generateEmbedding(text, "query")` and `searchDbDocs()` (for example, `"Query: "` for Jina v5 or `"search_query: "` for Nomic Embed). Include any trailing space or newline; empty and whitespace-only values are ignored.
+- `documentPrefix?: string` - Optional prefix prepended verbatim to document chunks in `generateEmbedding(text, "document")` and `prepareScrape()` (for example, `"Document: "` or `"search_document: "`). Stored `chunkText` and `fullContent` remain unprefixed, and `generateMatchingEmbedding()` ignores both prefixes.
+:::
 
 :::field{name="redis" type="Redis | 'memory'" default="'memory'"}
 Pass an `ioredis` client to share cached values, generated files, and run streams across replicas. Defaults to an in-memory cache.

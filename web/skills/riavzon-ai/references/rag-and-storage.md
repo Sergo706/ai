@@ -35,7 +35,9 @@ const queryVec = await generateEmbedding("How does lease recovery work?");
 const matchVec = await generateMatchingEmbedding(
   "How does lease recovery work?",
 );
-const chunkVecs = await Promise.all(chunks.map((c) => generateEmbedding(c)));
+const chunkVecs = await Promise.all(
+  chunks.map((c) => generateEmbedding(c, "document")),
+);
 
 // Chunk + embed scraped markdown together with caller-defined metadata
 const prepared = await prepareScrape(
@@ -45,6 +47,10 @@ const prepared = await prepareScrape(
   { maxTokens: 512, overlapTokens: 64 },
 );
 ```
+
+- For asymmetric retrieval models (Jina v5, Nomic Embed, E5), set optional `embeddingConfig.queryPrefix` and `embeddingConfig.documentPrefix` verbatim (including any trailing space or newline; empty and whitespace-only values are ignored). 
+
+`generateEmbedding(text, "query")` (the default) and `searchDbDocs()` prepend `queryPrefix`; `generateEmbedding(text, "document")` and `prepareScrape()` prepend `documentPrefix` while leaving stored `chunkText` and `fullContent` unprefixed; `generateMatchingEmbedding()` ignores both.
 
 ## Ingest Files with Deduplication `saveUploadedScrappedFile` & `savePreparedDocument`
 
