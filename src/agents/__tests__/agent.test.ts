@@ -988,16 +988,14 @@ describe("buildAgent — tool confirmation", () => {
       { type: "tool_start", name: "wipe_db" },
       { type: "tool_end", name: "wipe_db", ok: false },
     ]);
-    expect(result.trace?.steps).toMatchObject([
-      { name: "wipe_db", ok: false },
-    ]);
-    expect(parseToolError(toolMessages(fake.calls[1])[0]?.content)).toStrictEqual(
-      {
-        code: "USER_DENIED",
-        message:
-          "User rejected running wipe_db. Ask for an alternative/clarification or stop.",
-      },
-    );
+    expect(result.trace?.steps).toMatchObject([{ name: "wipe_db", ok: false }]);
+    expect(
+      parseToolError(toolMessages(fake.calls[1])[0]?.content),
+    ).toStrictEqual({
+      code: "USER_DENIED",
+      message:
+        "User rejected running wipe_db. Ask for an alternative/clarification or stop.",
+    });
 
     await agent.close();
   });
@@ -1103,13 +1101,13 @@ describe("buildAgent — tool confirmation", () => {
     expect(result.trace?.steps).toMatchObject([
       { name: "send_email", ok: false },
     ]);
-    expect(parseToolError(toolMessages(fake.calls[1])[0]?.content)).toStrictEqual(
-      {
-        code: "CONFIRMATION_REQUIRED",
-        message:
-          "Tool send_email requires confirmation, but no onConfirm handler is configured.",
-      },
-    );
+    expect(
+      parseToolError(toolMessages(fake.calls[1])[0]?.content),
+    ).toStrictEqual({
+      code: "CONFIRMATION_REQUIRED",
+      message:
+        "Tool send_email requires confirmation, but no onConfirm handler is configured.",
+    });
 
     await agent.close();
   });
@@ -1352,7 +1350,9 @@ describe("buildAgent — tool confirmation", () => {
         chatCompletion(JSON.stringify({ ticketId: "T-42", approved: true })),
       );
     });
-    installStreamFake(aiClients(), { client: { chat: { completions: { create } } } });
+    installStreamFake(aiClients(), {
+      client: { chat: { completions: { create } } },
+    });
 
     const onConfirm = vi.fn(async () => true);
     const agent = await buildAgent({

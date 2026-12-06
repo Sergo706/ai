@@ -621,7 +621,11 @@ describe("buildToolRegistry — requireConfirmation", () => {
   it("fails closed with CONFIRMATION_REQUIRED when requireConfirmation is true and no onConfirm is supplied", async () => {
     const { handler, calls } = countingHandler("ok");
     const registry = buildToolRegistry({ userId: "user-1" }, [
-      spec({ name: "run_bash", requireConfirmation: true, make: () => handler }),
+      spec({
+        name: "run_bash",
+        requireConfirmation: true,
+        make: () => handler,
+      }),
     ]);
 
     const result = await registry.handlers.run_bash({ command: "ls" }, context);
@@ -881,7 +885,10 @@ describe("buildToolRegistry — requireConfirmation", () => {
     expect(sharedConfirm).not.toHaveBeenCalled();
     expect(bashCalls).toHaveLength(1);
 
-    const sqlRes = await registry.handlers.run_sql({ q: "DROP TABLE" }, context);
+    const sqlRes = await registry.handlers.run_sql(
+      { q: "DROP TABLE" },
+      context,
+    );
     expect(parseToolError(sqlRes).code).toBe("USER_DENIED");
     expect(sharedConfirm).toHaveBeenCalledTimes(1);
     expect(sharedConfirm).toHaveBeenCalledWith(
