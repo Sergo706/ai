@@ -1,7 +1,12 @@
 import type { ChatCompletionTool } from "openai/resources";
 import { createMcpToolset } from "../tools/mcpConnector";
 import type { McpToolset } from "../types/mcp";
-import { buildToolRegistry, type ToolSpec } from "../tools/toolRegistry";
+import {
+  buildToolRegistry,
+  type ToolFactoryContext,
+  type ToolRegistryOptions,
+  type ToolSpec,
+} from "../tools/toolRegistry";
 import { resolveCommonTools } from "../tools/common-tools-handlers/specs";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
 import type { ToolOptions } from "./types";
@@ -58,10 +63,11 @@ export async function assembleTools<TMeta>(
   };
 }
 
-/** Per-turn handler bindings: `userId`, conversation scope and `meta`. */
+/** Per-turn handler bindings: `userId`, conversation scope, `meta`, and optional registry hooks. */
 export function bindTools<TMeta>(
   specs: readonly ToolSpec<TMeta>[],
-  ctx: { userId: string; conversationId?: number; meta?: TMeta },
+  ctx: ToolFactoryContext<TMeta>,
+  options?: ToolRegistryOptions<TMeta>,
 ): ReturnType<typeof buildToolRegistry> {
-  return buildToolRegistry(ctx, specs);
+  return buildToolRegistry(ctx, specs, options);
 }

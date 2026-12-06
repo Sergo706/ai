@@ -101,9 +101,19 @@ export const inventoryTool: ToolSpec<{ tenantId: string }> = {
 ### Error & Policy Helpers
 
 - **`toolError(code, message, details?)`:** Returns a structured JSON string error envelope so the model can recover instead of crashing the turn.
+- **`confirmTool(name, handler, confirm)`:** Low-level wrapper gating any `ToolHandler` behind `(rawArgs, execCtx) => boolean | Promise<boolean>`, returning `USER_DENIED` on rejection and checking `execCtx.signal` before/after awaiting `confirm`.
 - **`withToolCache(name, handler, ttlSeconds, scope, normalizeArgs?)`:** Wraps standalone `ToolHandler`s with deterministic cache keys.
 - **`limitTool(name, maxCalls, handler, counts)` / `trackTool(name, handler, usedTools)`:** Apply call budgets and usage tracking outside `buildToolRegistry()`.
 - **`ToolStreamPolicy`:** Controls `emitArgs` (whether `tool_start` includes args), `emitResult` (`"full" | "preview" | "none"` on `tool_end`), `maxCalls` (surfaced as `callTotal`), and `serializeForModel` (converts non-string results before sending to the LLM — `jsonToMarkdown` saves tokens over raw JSON).
+
+### Tool Confirmation Middleware (`spec.onConfirm` & `requireConfirmation`)
+
+Gate risky custom, built-in (`CommonToolEntry`), or MCP (`McpToolPolicy`) tools before execution:
+
+- **Per-tool hook (`spec.onConfirm`):** `ToolSpecConfirmFn<TMeta>` (`(args, ctx, execCtx) => boolean | Promise<boolean>`) runs only for that tool, activates confirmation automatically (unless `requireConfirmation: false`), and takes precedence over shared callbacks. Combine with a `ToolConfirmationPredicate<TMeta>` to prompt only on matching calls.
+- **Shared fallback (`tools.onConfirm` / `ChatInput.onConfirm` / `buildToolRegistry(ctx, specs, { onConfirm })`):** `ToolConfirmationFn<TMeta>` (`(toolName, args, ctx, execCtx) => boolean | Promise<boolean>`) handles tools declaring `requireConfirmation: true` (or a predicate returning `true`) without their own `spec.onConfirm`. Per-turn `ChatInput.onConfirm` overrides `AgentConfig.tools.onConfirm`.
+- **Fail closed & middleware order:** Missing any `onConfirm` when confirmation triggers returns `CONFIRMATION_REQUIRED` without calling the handler; returning `false` returns `USER_DENIED`. Wrapper order is `trackTool` → confirmation gate → `withToolCache` → `limitTool` → handler (denied calls never burn `maxCalls` or leak cached values; exhausted uncached caps short-circuit to `TOOL_LIMIT_REACHED` without prompting). Use `concurrency: 1` on tools prompting an interactive CLI (`readline`) so parallel tool calls prompt sequentially.
+- **Custom `ToolSpec` middleware pattern:** Wrap `spec.make(ctx)` into a new `ToolSpec<TMeta>` and delegate approval logic to `confirmTool(spec.name, spec.make(ctx), ...)` + `ToolSpecConfirmFn<TMeta>` + `getConfiguration().logger` for custom cross-cutting policies (such as audit logging or bespoke approval wrappers).
 
 ## MCP Servers (`tools.mcp` & `createMcpToolset`)
 

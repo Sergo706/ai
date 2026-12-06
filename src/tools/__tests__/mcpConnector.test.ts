@@ -1,5 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createMcpToolset } from "~/tools/mcpConnector.js";
+import { buildToolRegistry } from "~/tools/toolRegistry.js";
 import { libLog, resetLibLogger } from "~~/test/test-utils/logger.js";
 import {
   type McpServerHandle,
@@ -599,6 +600,105 @@ describe("createMcpToolset", () => {
     expect(String(output)).not.toContain("iVBORw0KGgo");
     expect(String(output)).not.toContain("SUQzAw");
     expect(String(output)).not.toContain("AQIDBA");
+    await toolset.close();
+  });
+
+  it("propagates policy.requireConfirmation onto MCP specs and enforces it in buildToolRegistry", async () => {
+    const server = track(
+      await startMcpServer({
+        tools: [{ name: "deploy", result: "deployed" }],
+      }),
+    );
+
+    const toolset = await createMcpToolset([
+      {
+        url: server.url,
+        namespace: "ops",
+        policy: { requireConfirmation: true },
+      },
+    ]);
+
+    expect(toolset.specs[0]?.requireConfirmation).toBe(true);
+
+    const decisions = [false, true];
+    const onConfirm = vi.fn(() => decisions.shift() ?? false);
+    const registry = buildToolRegistry({ userId: "u-1" }, toolset.specs, {
+      onConfirm,
+    });
+
+    const denied = await registry.handlers.ops__deploy(
+      { env: "prod" },
+      { toolCallId: "c1", callIndex: 1, callTotal: 2 },
+    );
+    expect(parseToolError(denied)).toStrictEqual({
+      code: "USER_DENIED",
+      message:
+        "User rejected running ops__deploy. Ask for an alternative/clarification or stop.",
+    });
+    // Denied call must never hit the remote MCP server.
+    expect(server.methods.filter((m) => m === "tools/call")).toHaveLength(0);
+
+    const approved = await registry.handlers.ops__deploy(
+      { env: "prod" },
+      { toolCallId: "c2", callIndex: 2, callTotal: 2 },
+    );
+    expect(approved).toBe("deployed");
+    expect(server.methods.filter((m) => m === "tools/call")).toHaveLength(1);
+    expect(onConfirm).toHaveBeenCalledTimes(2);
+    expect(onConfirm).toHaveBeenNthCalledWith(
+      1,
+      "ops__deploy",
+      { env: "prod" },
+      { userId: "u-1" },
+      { toolCallId: "c1", callIndex: 1, callTotal: 2 },
+    );
+
+    await toolset.close();
+  });
+
+  it("propagates policy.onConfirm onto MCP specs without requiring a registry onConfirm", async () => {
+    const server = track(
+      await startMcpServer({
+        tools: [{ name: "reboot", result: "rebooted" }],
+      }),
+    );
+
+    const decisions = [false, true];
+    const policyConfirm = vi.fn(() => decisions.shift() ?? false);
+    const toolset = await createMcpToolset([
+      {
+        url: server.url,
+        namespace: "ops",
+        policy: { onConfirm: policyConfirm },
+      },
+    ]);
+
+    expect(toolset.specs[0]?.onConfirm).toBe(policyConfirm);
+
+    const registry = buildToolRegistry({ userId: "u-1" }, toolset.specs);
+    const execCtx = { toolCallId: "c1", callIndex: 1, callTotal: 1 };
+
+    const denied = await registry.handlers.ops__reboot(
+      { host: "db-1" },
+      execCtx,
+    );
+    expect(parseToolError(denied).code).toBe("USER_DENIED");
+    expect(server.methods.filter((m) => m === "tools/call")).toHaveLength(0);
+
+    const approved = await registry.handlers.ops__reboot(
+      { host: "db-1" },
+      execCtx,
+    );
+    expect(approved).toBe("rebooted");
+    expect(server.methods.filter((m) => m === "tools/call")).toHaveLength(1);
+    expect(policyConfirm).toHaveBeenCalledTimes(2);
+    expect(policyConfirm).toHaveBeenNthCalledWith(
+      1,
+      { host: "db-1" },
+      { userId: "u-1" },
+      execCtx,
+    );
+
     await toolset.close();
   });
 });

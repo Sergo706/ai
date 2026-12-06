@@ -82,8 +82,20 @@ export default defineNuxtConfig({
           {
             title: "Tool Calling and ToolSpec",
             description:
-              "Tools come from the built-in set, your own `ToolSpec` objects, and MCP servers. A `ToolSpec` builds a fresh handler per request, so it can capture the user, the conversation, or a connection that only exists for that turn. Specs support a cache TTL, a call cap, and a concurrency limit.",
+              "Tools come from the built-in set, your own `ToolSpec` objects, and MCP servers. A `ToolSpec` builds a fresh handler per request, so it can capture the user, the conversation, or a connection that only exists for that turn. Specs support caching, call limits, concurrency caps, and confirmation hooks.",
             href: "/tools",
+          },
+          {
+            title: "Confirmation Policy",
+            description:
+              "Require user approval before custom, built-in, or MCP tools run using per-tool `onConfirm` hooks, conditional `requireConfirmation` checks, shared agent or turn callbacks, and CLI or web/SSE approval flows.",
+            href: "/tools/confirmation-policy",
+          },
+          {
+            title: "Tool Middlewares",
+            description:
+              "Follow the built-in tool middleware order (`limitTool`, `withToolCache`, `confirmTool`, `trackTool`), write reusable `ToolSpec` wrappers, and compose low-level tool helpers manually.",
+            href: "/tools/tool-middlewares",
           },
           {
             title: "MCP Tools",

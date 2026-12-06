@@ -20,12 +20,10 @@ export type McpAuth =
  * generated per tool, since each one calls back a different endpoint.
  *
  * What remains is the tuning that is per-server rather than per-tool: a cache
- * TTL, a call cap, a concurrency width and a stream policy.
+ * TTL, a call cap, a concurrency width, a stream policy and confirmation
+ * gating.
  */
-export type McpToolPolicy = Omit<
-  ToolSpec<unknown>,
-  "name" | "make" | "definitions"
->;
+export type McpToolPolicy = Omit<ToolSpec, "name" | "make" | "definitions">;
 
 /** One MCP server to connect to. */
 export interface McpServerConfig {
@@ -76,7 +74,7 @@ export interface McpToolset {
    * that is needed for caching, call caps and concurrency. Mutated in place by
    * `refresh()`, like `definitions`.
    */
-  specs: ToolSpec<unknown>[];
+  specs: ToolSpec[];
   /** Re-reads every server's tool list and rewrites both arrays in place. */
   refresh: () => Promise<void>;
   /** Closes every connection. Safe to call more than once. */

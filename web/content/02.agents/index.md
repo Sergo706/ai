@@ -185,15 +185,19 @@ Built-in tools, custom per-request `ToolSpec<TMeta>[]` definitions, and remote M
 ::collapsible{name="ToolOptions properties"}
 :::field-group
 ::::field{name="common" type="CommonTools<TMeta>"}
-Built-in tool names (such as `"calculator"` or `"get_current_datetime"`) or per-tool override objects that tune `cache`, `maxCalls`, `concurrency`, `stream`, or `make`.
+Built-in tool names (such as `"calculator"` or `"get_current_datetime"`) or per-tool override objects that tune `cache`, `maxCalls`, `concurrency`, `stream`, `requireConfirmation`, `onConfirm`, or `make`.
 ::::
 
     ::::field{name="specs" type="readonly ToolSpec<TMeta>[]"}
-    Custom per-request tool definitions with their own JSON Schema, cache, call cap, concurrency, and stream policy.
+    Custom per-request tool definitions with their own JSON Schema, cache, call cap, concurrency, confirmation policy, and stream policy.
     ::::
 
     ::::field{name="mcp" type="readonly McpServerConfig[]"}
     Remote MCP server configurations whose tools are exposed under each server's namespace.
+    ::::
+
+    ::::field{name="onConfirm" type="ToolConfirmationFn<TMeta>"}
+    Shared confirmation callback `(toolName, args, ctx, execCtx) => boolean | Promise<boolean>` for tools that enable `requireConfirmation` without their own per-tool `spec.onConfirm`. You can override it per turn with `ChatInput.onConfirm`. See [Confirmation Policy](/tools/confirmation-policy).
     ::::
 
 :::
@@ -438,6 +442,10 @@ The user prompt for this turn.
 
     ::::field{name="meta" type="Partial<TMeta>"}
     Partial metadata shallow-merged over `AgentConfig.meta` for this turn's tool factories.
+    ::::
+
+    ::::field{name="onConfirm" type="ToolConfirmationFn<TMeta>"}
+    Per-turn confirmation callback `(toolName, args, ctx, execCtx) => boolean | Promise<boolean>` that overrides `AgentConfig.tools.onConfirm` for tools using `requireConfirmation` without their own `spec.onConfirm`. See [Confirmation Policy](/tools/confirmation-policy).
     ::::
 
 :::

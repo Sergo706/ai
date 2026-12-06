@@ -20,7 +20,15 @@ import { searchDb } from "./searchDb";
  * when a host wants to change something about a built-in.
  */
 export interface CommonToolEntry<TMeta = unknown> extends Partial<
-  Pick<ToolSpec<TMeta>, "cache" | "maxCalls" | "concurrency" | "stream">
+  Pick<
+    ToolSpec<TMeta>,
+    | "cache"
+    | "maxCalls"
+    | "concurrency"
+    | "stream"
+    | "requireConfirmation"
+    | "onConfirm"
+  >
 > {
   /** Which built-in tool this entry configures. */
   name: CommonToolName;
@@ -40,7 +48,7 @@ export type CommonTools<TMeta = unknown> = readonly (
   CommonToolName | CommonToolEntry<TMeta>
 )[];
 
-type Defaults = Omit<ToolSpec<unknown>, "name" | "definitions">;
+type Defaults = Omit<ToolSpec, "name" | "definitions">;
 
 const DEFAULT_SPECS: Record<CommonToolName, Defaults> = {
   get_document: {
@@ -111,6 +119,14 @@ function assemble<TMeta>(
 
   const concurrency = override.concurrency ?? base.concurrency;
   if (concurrency !== undefined) spec.concurrency = concurrency;
+
+  const requireConfirmation =
+    override.requireConfirmation ?? base.requireConfirmation;
+  if (requireConfirmation !== undefined)
+    spec.requireConfirmation = requireConfirmation;
+
+  const onConfirm = override.onConfirm ?? base.onConfirm;
+  if (onConfirm !== undefined) spec.onConfirm = onConfirm;
 
   return spec;
 }

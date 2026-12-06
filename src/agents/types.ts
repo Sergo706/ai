@@ -1,6 +1,6 @@
 import type OpenAI from "openai";
 import type { z } from "zod";
-import type { ToolSpec } from "../tools/toolRegistry";
+import type { ToolConfirmationFn, ToolSpec } from "../tools/toolRegistry";
 import type { CommonTools } from "../tools/common-tools-handlers/specs";
 import type { McpServerConfig } from "../types/mcp";
 import type { TraceExtension } from "../chat/traceCollector";
@@ -114,6 +114,16 @@ export interface ToolOptions<TMeta = unknown> {
   common?: CommonTools<TMeta>;
   /** MCP servers. Their tools are advertised under the server's namespace. */
   mcp?: readonly McpServerConfig[];
+  /**
+   * Shared confirmation callback invoked for any tool whose
+   * `requireConfirmation` gate triggers without a per-tool `spec.onConfirm`.
+   *
+   * Can be overridden per turn via {@link ChatInput.onConfirm}. Tools with
+   * their own `spec.onConfirm` use that hook instead. If confirmation is
+   * required and no callback is supplied, the call fails closed with
+   * `CONFIRMATION_REQUIRED`.
+   */
+  onConfirm?: ToolConfirmationFn<TMeta>;
 }
 
 /**
@@ -399,6 +409,14 @@ export interface ChatInput<TMeta = unknown> {
   model?: Partial<Omit<ModelOptions, "request">>;
   /** Request-scoped fields for this turn's tool factories. */
   meta?: Partial<TMeta>;
+  /**
+   * Per-turn confirmation callback for tools with `requireConfirmation` that
+   * do not define their own per-tool `spec.onConfirm`.
+   *
+   * Overrides `AgentConfig.tools.onConfirm` for this turn, e.g. to bind an
+   * approval prompt to the active request's socket or readline interface.
+   */
+  onConfirm?: ToolConfirmationFn<TMeta>;
   /** Context about the person asking, appended to the system prompt. */
   user?: {
     /** Locale hint, e.g. `"en-GB"`. */

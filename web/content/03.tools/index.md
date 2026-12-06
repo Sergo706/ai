@@ -8,13 +8,13 @@ seo:
   description: "Overview of @riavzon/ai tools: built-in common tools, ToolSpec factories, buildToolRegistry(), MCP servers, caching, concurrency limits, and executeToolLoop()."
 ---
 
-Tools in `@riavzon/ai` follow one uniform contract — `ToolSpec<TMeta>` — regardless of whether a tool comes from the built-in catalog, your own application code, or a remote MCP server.
+Tools in `@riavzon/ai` share one contract — `ToolSpec<TMeta>` — whether a tool comes from the built-in catalog, your own application code, or a remote MCP server.
 
-Instead of global singleton handlers that leak user state across requests, each `ToolSpec` supplies a `make(ctx)` factory. On every turn, `buildToolRegistry()` instantiates fresh handlers scoped to `{ userId, conversationId, meta }` and wraps them in a deterministic middleware chain: **call cap (`limitTool`) → response cache (`withToolCache`) → usage tracking (`trackTool`)**.
+Instead of sharing global handlers across users, each `ToolSpec` provides a `make(ctx)` factory. On every turn, `buildToolRegistry()` creates fresh handlers for the current `{ userId, conversationId, meta }` and wraps them in a predictable middleware chain: **call limit (`limitTool`) → response cache (`withToolCache`) → confirmation (`confirmTool`) → usage tracking (`trackTool`)**.
 
-## Three tool sources
+## Choose your tool sources
 
-Combine any mix of built-in tools, custom specs, and MCP servers inside `createAgent({ tools })` or assemble them manually with `buildToolRegistry()`.
+You can combine built-in tools, custom specs, and MCP servers inside `createAgent({ tools })`, or assemble them yourself with `buildToolRegistry()`.
 
 ::card-group
 :::card
@@ -25,18 +25,40 @@ title: Built-in Tools
 to: /tools/built-in-tools
 ---
 
-Nine ready-to-use tools covering math, currency conversion, current time, RAG search, document listing and paging, web extraction, PDFs, and styled spreadsheets.
+Enable nine ready-to-use tools for math, currency conversion, current time, RAG search, document browsing, web extraction, PDFs, and styled spreadsheets.
 :::
 
 :::card
 ---
 
 icon: i-lucide-code
-title: Custom ToolSpec & Registry
+title: Custom Tools & Registry
 to: /tools/custom-tools
 ---
 
-Define per-request typed tools with `ToolSpec`, per-tool caching, concurrency buckets, call caps, and SSE disclosure policies.
+Build typed per-request tools with `ToolSpec`, Zod validation, `toolError()`, concurrency limits, and browser streaming rules.
+:::
+
+:::card
+---
+
+icon: i-lucide-shield-check
+title: Confirmation Policy
+to: /tools/confirmation-policy
+---
+
+Ask users for approval before custom, built-in, or MCP tools run with per-tool hooks, shared callbacks, and CLI or web/SSE prompts.
+:::
+
+:::card
+---
+
+icon: i-lucide-layers
+title: Tool Middlewares
+to: /tools/tool-middlewares
+---
+
+Follow the built-in middleware order, write reusable `ToolSpec` wrappers, and compose low-level tool helpers manually.
 :::
 
 :::card
@@ -47,14 +69,14 @@ title: MCP Tools
 to: /tools/mcp-tools
 ---
 
-Connect to Streamable HTTP Model Context Protocol servers with bearer/OAuth/header auth, namespacing, exclusions, and shared tool policies.
+Connect to Streamable HTTP Model Context Protocol servers with bearer, header, or OAuth auth, namespacing, exclusions, and shared policies.
 :::
 
 :::card
 ---
 
 icon: i-lucide-repeat
-title: Low-Level executeToolLoop
+title: Low-Level Tool Loop
 to: /tools/tool-loop
 ---
 
@@ -69,28 +91,30 @@ title: Tool Recipes & Standalone Client
 to: /tools/tool-recipes
 ---
 
-Full custom tool recipe (Zod, caching, Markdown serialization, sub-progress) plus a standalone `executeToolLoop()` + MCP client.
+Follow complete multi-file examples covering custom tools, confirmation prompts, and a standalone `executeToolLoop()` client.
 :::
 ::
 
-## How the tool middleware chain works
+## Understand the tool middleware chain
 
-When `buildToolRegistry(ctx, specs)` builds handlers for a turn, wrappers apply in a strict order so every policy behaves predictably:
+When `buildToolRegistry(ctx, specs, options)` builds handlers for a turn, it wraps each tool in a fixed order from inside out:
 
-1. **Base handler (`spec.make(ctx)`)**: captures the current `userId`, `conversationId`, and host `meta`.
-2. **Call cap (`limitTool`)**: when `spec.maxCalls` is set, rejects calls past the cap with a `TOOL_LIMIT_REACHED` envelope instructing the model to answer from existing results.
-3. **Cache (`withToolCache`)**: when `spec.cache` is set, hashes the tool name, scope, and normalized arguments to read and write cached responses. Error payloads are never cached.
-4. **Usage tracker (`trackTool`)**: records the tool name in `registry.usedTools` so `ChatTurnResult.toolsUsed` and semantic-cache `poisonTools` see every tool the model invoked, including cache hits.
+1. **Base handler (`spec.make(ctx)`)**: Captures the current `userId`, `conversationId`, and host `meta`.
+2. **Call limit (`limitTool`)**: When `spec.maxCalls` is set, stops extra calls past the limit and returns a `TOOL_LIMIT_REACHED` error telling the model to answer using the results it already has.
+3. **Response cache (`withToolCache`)**: When `spec.cache` is set, caches successful responses by tool name, scope, and normalized arguments. Failed calls are never cached.
+4. **Confirmation check (`confirmTool`)**: When `spec.onConfirm` or `spec.requireConfirmation` applies, calls your per-tool `spec.onConfirm` hook or falls back to the turn or agent `onConfirm` callback before running the tool. Denied calls return `USER_DENIED`, and missing callbacks block the call with `CONFIRMATION_REQUIRED`.
+5. **Usage tracking (`trackTool`)**: Adds the tool name to `registry.usedTools` so `ChatTurnResult.toolsUsed` records every tool the model called, including cache hits.
 
 ::note
-Because `withToolCache` wraps `limitTool`, repeated cached calls still stay bounded and failed calls (`toolError(...)`, `{ ok: false }`, or `{ error: ... }`) never pollute the cache.
+Because caching wraps the call limit, repeated cached answers never count against `maxCalls`, and failed results never enter the cache. Because confirmation runs outside both, denied calls never count against `maxCalls` or return cached values — and if an uncached tool has already reached `maxCalls`, `@riavzon/ai` returns `TOOL_LIMIT_REACHED` immediately without prompting the user. See [Tool Middlewares](/tools/tool-middlewares) for details.
 ::
 
 ::note
-During normal tool-calling rounds that finish within budget, `@riavzon/ai` injects **no** hidden `system` prompts — only your tool definitions and tool results are sent, and none of the built-in tools run secondary LLM calls. Hidden prompts or steering instructions are injected only in two places:
+During normal tool-calling rounds that stay within budget, `@riavzon/ai` adds **no** hidden `system` prompts — only your tool definitions and tool results go to the model, and no built-in tool makes hidden LLM calls. `@riavzon/ai` adds extra prompts or tool-role error messages in only three cases:
 
-- **Tool-loop fallback synthesis & `maxCalls` overflow:** `executeToolLoop()` appends a trailing `{ role: "system" }` synthesis prompt when budgets exhaust or no tools are configured, and injects `CALL_LIMIT_EXCEEDED` `role: "tool"` messages for skipped calls (see [Injected prompts and error messages](/tools/tool-loop#injected-prompts-and-error-messages)).
-- **Per-tool call cap (`limitTool`):** Exceeding `ToolSpec.maxCalls` injects a `TOOL_LIMIT_REACHED` `role: "tool"` steering message telling the model not to call the tool again (see [Wire error codes & troubleshooting](/tools/custom-tools#wire-error-codes-troubleshooting)).
+- **Tool-loop budget reached:** `executeToolLoop()` adds a trailing `{ role: "system" }` synthesis prompt when round or call budgets run out (or when no tools are configured), and returns `CALL_LIMIT_EXCEEDED` `role: "tool"` messages for skipped calls (see [Injected prompts and error messages](/tools/tool-loop#injected-prompts-and-error-messages)).
+- **Per-tool call limit (`limitTool`):** Reaching `ToolSpec.maxCalls` returns a `TOOL_LIMIT_REACHED` `role: "tool"` message telling the model not to call the tool again (see [Handle tool errors and troubleshoot issues](/tools/custom-tools#handle-tool-errors-and-troubleshoot-issues)).
+- **Confirmation check (`confirmTool`):** Denying a gated tool returns a `USER_DENIED` `role: "tool"` message telling the model to ask for an alternative or stop, and missing `onConfirm` callbacks return `CONFIRMATION_REQUIRED` (see [Confirmation Policy](/tools/confirmation-policy)).
 ::
 
 ## Combine all three sources in `createAgent()`

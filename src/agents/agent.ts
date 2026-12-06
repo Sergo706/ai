@@ -133,11 +133,16 @@ export async function buildAgent<TMeta = unknown>(
       await saveUserMessage(conversationId, attachments.message, embedding);
     }
 
-    const registry = bindTools(tools.specs, {
-      userId: input.userId ?? "anonymous",
-      conversationId,
-      meta,
-    });
+    const onConfirm = input.onConfirm ?? config.tools?.onConfirm;
+    const registry = bindTools(
+      tools.specs,
+      {
+        userId: input.userId ?? "anonymous",
+        conversationId,
+        meta,
+      },
+      onConfirm === undefined ? undefined : { onConfirm },
+    );
 
     const trace = new TraceCollector<Record<string, unknown>>(
       config.trace ?? [],

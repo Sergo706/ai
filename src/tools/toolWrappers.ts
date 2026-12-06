@@ -1,5 +1,9 @@
-import { ToolExecutionContext, ToolHandler } from "../types/ToolExecutionTypes";
+import type {
+  ToolExecutionContext,
+  ToolHandler,
+} from "../types/ToolExecutionTypes";
 import { toolError } from "./execution";
+import { throwIfAborted } from "./execution/errors";
 
 /**
  * Cap how many times one tool may be called in a request.
@@ -50,6 +54,58 @@ export const trackTool = (
     context: ToolExecutionContext,
   ) => {
     usedTools.add(name);
+    return await handler(args, context);
+  };
+};
+
+/**
+ * Handler-level approval callback passed to {@link confirmTool}.
+ *
+ * Return `true` to allow the wrapped handler to run, or `false` to refuse the
+ * call with a `USER_DENIED` tool error.
+ */
+export type ToolConfirmCallback = (
+  args: Record<string, unknown>,
+  context: ToolExecutionContext,
+) => boolean | Promise<boolean>;
+
+/**
+ * Gate a tool handler behind an explicit confirmation callback.
+ *
+ * When `confirm` returns `false`, the wrapped handler does not run and the
+ * model receives a `USER_DENIED` error envelope so it can ask for an
+ * alternative or stop. Respects `context.signal` before and after awaiting
+ * confirmation.
+ *
+ * @param name - Tool name included in the `USER_DENIED` message.
+ * @param handler - The handler to guard.
+ * @param confirm - Approval callback invoked before each execution.
+ * @returns A handler that runs only when `confirm` resolves to `true`.
+ * @example
+ * ```ts
+ * const safeBash = confirmTool("run_bash", bashHandler, async (args) => {
+ *   return await askUser(`Allow ${String(args.command)}?`);
+ * });
+ * ```
+ */
+export const confirmTool = (
+  name: string,
+  handler: ToolHandler,
+  confirm: ToolConfirmCallback,
+): ToolHandler => {
+  return async (
+    args: Record<string, unknown>,
+    context: ToolExecutionContext,
+  ) => {
+    throwIfAborted(context.signal);
+    const approved = await confirm(args, context);
+    if (!approved) {
+      return toolError(
+        "USER_DENIED",
+        `User rejected running ${name}. Ask for an alternative/clarification or stop.`,
+      );
+    }
+    throwIfAborted(context.signal);
     return await handler(args, context);
   };
 };

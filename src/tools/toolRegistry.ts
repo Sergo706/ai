@@ -1,10 +1,13 @@
 import type { ChatCompletionTool } from "openai/resources";
 import type {
+  ToolExecutionContext,
   ToolHandler,
   ToolStreamPolicy,
 } from "../types/ToolExecutionTypes";
+import { toolError } from "./execution";
+import { throwIfAborted } from "./execution/errors";
 import { withToolCache } from "./execution/toolCacher";
-import { limitTool, trackTool } from "./toolWrappers";
+import { confirmTool, limitTool, trackTool } from "./toolWrappers";
 
 /** What a tool factory is given when it builds a handler. */
 export interface ToolFactoryContext<TMeta = unknown> {
@@ -14,6 +17,56 @@ export interface ToolFactoryContext<TMeta = unknown> {
   conversationId?: number;
   /** Host-defined fields, taken from the agent config and the turn. */
   meta?: TMeta;
+}
+
+/**
+ * Predicate deciding whether a single invocation of a tool requires
+ * confirmation before execution.
+ *
+ * Return `true` to invoke the registry's `onConfirm` callback, or `false` to
+ * execute without prompting.
+ */
+export type ToolConfirmationPredicate<TMeta = unknown> = (
+  args: Record<string, unknown>,
+  ctx: ToolFactoryContext<TMeta>,
+  execCtx: ToolExecutionContext,
+) => boolean | Promise<boolean>;
+
+/**
+ * Tool-scoped confirmation callback attached directly to a {@link ToolSpec},
+ * {@link CommonToolEntry}, or {@link McpToolPolicy}.
+ *
+ * Return `true` to allow execution, or `false` to deny it (`USER_DENIED`).
+ */
+export type ToolSpecConfirmFn<TMeta = unknown> = (
+  args: Record<string, unknown>,
+  ctx: ToolFactoryContext<TMeta>,
+  execCtx: ToolExecutionContext,
+) => boolean | Promise<boolean>;
+
+/**
+ * Shared confirmation callback invoked for any tool whose
+ * `requireConfirmation` gate triggers and that does not define its own
+ * per-tool {@link ToolSpec.onConfirm}.
+ *
+ * Return `true` to allow execution, or `false` to deny it (`USER_DENIED`).
+ */
+export type ToolConfirmationFn<TMeta = unknown> = (
+  toolName: string,
+  args: Record<string, unknown>,
+  ctx: ToolFactoryContext<TMeta>,
+  execCtx: ToolExecutionContext,
+) => boolean | Promise<boolean>;
+
+/** Optional per-request hooks passed to {@link buildToolRegistry}. */
+export interface ToolRegistryOptions<TMeta = unknown> {
+  /**
+   * Shared confirmation callback used for tools with `requireConfirmation`
+   * enabled that do not specify their own per-tool `spec.onConfirm`. If
+   * confirmation is required and neither callback is supplied, the call fails
+   * closed with `CONFIRMATION_REQUIRED` and the handler never runs.
+   */
+  onConfirm?: ToolConfirmationFn<TMeta>;
 }
 
 /**
@@ -39,7 +92,7 @@ export interface ToolFactoryContext<TMeta = unknown> {
  * };
  * ```
  */
-export interface ToolSpec<TMeta> {
+export interface ToolSpec<TMeta = unknown> {
   /** Tool name, used in the cache key and in `toolsUsed`. */
   name: string;
   /** Builds the handler for one request. */
@@ -61,6 +114,31 @@ export interface ToolSpec<TMeta> {
   concurrency?: number;
   /** How much of the payload reaches the SSE stream. */
   stream?: ToolStreamPolicy;
+  /**
+   * Control whether calls to this tool require approval before running.
+   *
+   * - `true`: every call invokes `spec.onConfirm` (if defined) or the
+   *   registry/agent `onConfirm` callback.
+   * - predicate `(args, ctx, execCtx) => boolean | Promise<boolean>`: dynamic
+   *   check per call; returning `true` invokes confirmation, while `false` runs
+   *   immediately without prompting.
+   * - `false`: explicitly disables confirmation even if `spec.onConfirm` is
+   *   set.
+   *
+   * Fails closed (`CONFIRMATION_REQUIRED`) if confirmation is required and
+   * neither `spec.onConfirm` nor a registry/agent `onConfirm` callback was
+   * supplied.
+   */
+  requireConfirmation?: boolean | ToolConfirmationPredicate<TMeta>;
+  /**
+   * Tool-specific confirmation callback for this tool alone.
+   *
+   * Setting `onConfirm` activates confirmation for this tool automatically
+   * (unless `requireConfirmation: false`), and takes precedence over any
+   * agent- or turn-level `onConfirm`. Combine with a `requireConfirmation`
+   * predicate to prompt only on matching calls.
+   */
+  onConfirm?: ToolSpecConfirmFn<TMeta>;
 }
 
 /** The resolved tools for one request. */
@@ -80,16 +158,20 @@ export interface ToolRegistry {
 /**
  * Build the per-request registry from the agent's tool specs.
  *
- * Applies the call cap, the cache and the usage tracking in that order, so the
- * cache sees the capped handler and the tracker sees everything.
+ * Applies the call cap, the cache, the confirmation gate, and usage tracking in
+ * that order, so the cache sees the capped handler, confirmation runs before
+ * consuming the cap or reading cached results (while still short-circuiting
+ * exhausted uncached caps without prompting), and the tracker sees everything.
  *
  * @param ctx - The user, conversation and host metadata.
  * @param specs - The tools to build.
+ * @param options - Optional per-request hooks such as `onConfirm`.
  * @returns Handlers, definitions and policies, all keyed by tool name.
  */
-export function buildToolRegistry<TMeta>(
+export function buildToolRegistry<TMeta = unknown>(
   ctx: ToolFactoryContext<TMeta>,
   specs: readonly ToolSpec<TMeta>[],
+  options?: ToolRegistryOptions<TMeta>,
 ): ToolRegistry {
   const usedTools = new Set<string>();
   const counts = new Map<string, number>();
@@ -97,6 +179,7 @@ export function buildToolRegistry<TMeta>(
   const definitions: Record<string, ChatCompletionTool> = {};
   const toolStreaming: Record<string, ToolStreamPolicy> = {};
   const toolConcurrency: Record<string, number> = {};
+  const onConfirm = options?.onConfirm;
 
   for (const spec of specs) {
     let handler = spec.make(ctx);
@@ -111,6 +194,49 @@ export function buildToolRegistry<TMeta>(
         spec.cache.scoped ? ctx.userId : "global",
         spec.cache.normalizeArgs,
       );
+
+    const shouldGate =
+      spec.requireConfirmation !== false &&
+      (Boolean(spec.requireConfirmation) || spec.onConfirm !== undefined);
+
+    if (shouldGate) {
+      const inner = handler;
+      const requireConfirmation = spec.requireConfirmation;
+      const specOnConfirm = spec.onConfirm;
+
+      const gated: ToolHandler = specOnConfirm
+        ? confirmTool(spec.name, inner, (args, execCtx) =>
+            specOnConfirm(args, ctx, execCtx),
+          )
+        : onConfirm
+          ? confirmTool(spec.name, inner, (args, execCtx) =>
+              onConfirm(spec.name, args, ctx, execCtx),
+            )
+          : (_args, execCtx) => {
+              throwIfAborted(execCtx.signal);
+              return toolError(
+                "CONFIRMATION_REQUIRED",
+                `Tool ${spec.name} requires confirmation, but no onConfirm handler is configured.`,
+              );
+            };
+
+      handler = async (args, execCtx) => {
+        if (
+          !spec.cache &&
+          spec.maxCalls !== undefined &&
+          (counts.get(spec.name) ?? 0) >= spec.maxCalls
+        ) {
+          return await inner(args, execCtx);
+        }
+        if (typeof requireConfirmation === "function") {
+          throwIfAborted(execCtx.signal);
+          const needsConfirm = await requireConfirmation(args, ctx, execCtx);
+          throwIfAborted(execCtx.signal);
+          if (!needsConfirm) return await inner(args, execCtx);
+        }
+        return await gated(args, execCtx);
+      };
+    }
     handlers[spec.name] = trackTool(spec.name, handler, usedTools);
     definitions[spec.name] = spec.definitions;
 

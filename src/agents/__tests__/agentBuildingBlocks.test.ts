@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { chatCompletion, createFakeLlm } from "~~/test/test-utils/llm";
 import { libLogger } from "~~/test/test-utils/logger";
+import { parseToolError } from "~~/test/test-utils/tools";
 import * as commonTools from "../../tools/common-tools-handlers/specs.js";
 import * as clientMod from "../client.js";
 import * as compose from "../composeMessages.js";
@@ -523,6 +524,28 @@ describe("resolveCommonTools", () => {
 
     expect(spec).not.toHaveProperty("maxCalls");
     expect(spec).not.toHaveProperty("concurrency");
+    expect(spec).not.toHaveProperty("requireConfirmation");
+    expect(spec).not.toHaveProperty("onConfirm");
+  });
+
+  it("forwards requireConfirmation and per-tool onConfirm on common tools", async () => {
+    const predicate = (args: Record<string, unknown>) =>
+      (typeof args.expression === "string" ? args.expression : "").includes(
+        "*",
+      );
+    const onConfirm = vi.fn(async () => true);
+
+    const [boolSpec] = commonTools.resolveCommonTools([
+      { name: "calculator", requireConfirmation: true },
+    ]);
+    const [fnSpec] = commonTools.resolveCommonTools([
+      { name: "calculator", requireConfirmation: predicate, onConfirm },
+    ]);
+
+    expect(boolSpec.requireConfirmation).toBe(true);
+    expect(boolSpec).not.toHaveProperty("onConfirm");
+    expect(fnSpec.requireConfirmation).toBe(predicate);
+    expect(fnSpec.onConfirm).toBe(onConfirm);
   });
 
   it("lets the host supply its own handler", async () => {
@@ -617,6 +640,43 @@ describe("bindTools", () => {
     expect(registry.definitions.mine).toMatchObject({
       function: { name: "mine" },
     });
+  });
+
+  it("forwards options.onConfirm to buildToolRegistry and fails closed when omitted", async () => {
+    const handler = vi.fn(async () => ({ ok: true }));
+    const gatedSpec = {
+      name: "dangerous",
+      requireConfirmation: true as const,
+      make: () => handler,
+      definitions: {
+        type: "function" as const,
+        function: { name: "dangerous", description: "", parameters: {} },
+      },
+    };
+    const execCtx = { toolCallId: "c", callIndex: 1, callTotal: 1 };
+
+    const withoutConfirm = tools.bindTools([gatedSpec], { userId: "u-1" });
+    expect(
+      parseToolError(await withoutConfirm.handlers.dangerous({}, execCtx)).code,
+    ).toBe("CONFIRMATION_REQUIRED");
+    expect(handler).not.toHaveBeenCalled();
+
+    const onConfirm = vi.fn(async () => true);
+    const withConfirm = tools.bindTools(
+      [gatedSpec],
+      { userId: "u-1" },
+      { onConfirm },
+    );
+    expect(await withConfirm.handlers.dangerous({ x: 1 }, execCtx)).toEqual({
+      ok: true,
+    });
+    expect(onConfirm).toHaveBeenCalledWith(
+      "dangerous",
+      { x: 1 },
+      { userId: "u-1" },
+      execCtx,
+    );
+    expect(handler).toHaveBeenCalledTimes(1);
   });
 });
 

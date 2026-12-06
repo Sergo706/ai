@@ -13,7 +13,7 @@ import { toolError } from "./execution/protocol";
 
 interface ServerTools {
   definitions: ChatCompletionFunctionTool[];
-  specs: ToolSpec<unknown>[];
+  specs: ToolSpec[];
 }
 interface Connection {
   config: McpServerConfig;
@@ -124,7 +124,7 @@ async function readServerTools(
   client: Client,
 ): Promise<ServerTools> {
   const definitions: ChatCompletionFunctionTool[] = [];
-  const specs: ToolSpec<unknown>[] = [];
+  const specs: ToolSpec[] = [];
   let cursor: string | undefined;
 
   do {
@@ -226,11 +226,11 @@ export async function createMcpToolset(
   const log = getConfiguration().logger;
   const connections: Connection[] = [];
   const definitions: ChatCompletionFunctionTool[] = [];
-  const specs: ToolSpec<unknown>[] = [];
+  const specs: ToolSpec[] = [];
 
   const loadAll = async (): Promise<void> => {
     const collectedDefinitions: ChatCompletionFunctionTool[] = [];
-    const collectedSpecs: ToolSpec<unknown>[] = [];
+    const collectedSpecs: ToolSpec[] = [];
 
     for (const connection of connections) {
       const tools = await readServerTools(connection.config, connection.client);

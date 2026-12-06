@@ -5,8 +5,19 @@ import { aiClients, getDb, getStorage } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
 import { fromJson } from "~/db/utils.js";
 import { clearRuns, getRun } from "~/runs/runRegistry.js";
+import type {
+  ToolConfirmationFn,
+  ToolFactoryContext,
+  ToolSpec,
+} from "~/tools/toolRegistry.js";
+import type { ToolExecutionContext } from "~/types/ToolExecutionTypes.js";
 import { clearConfiguredCache, truncateAll } from "~~/test/test-utils/services";
 import { chatCompletion } from "~~/test/test-utils/llm";
+import {
+  type McpServerHandle,
+  startMcpServer,
+} from "~~/test/test-utils/mcpServer.js";
+import { parseToolError } from "~~/test/test-utils/tools";
 import {
   completionFake,
   delta,
@@ -776,6 +787,701 @@ describe("buildAgent — option plumbing", () => {
       { type: "chunk", text: "Cached managed reply" },
       { type: "done" },
     ]);
+
+    await agent.close();
+  });
+});
+
+describe("buildAgent — tool confirmation", () => {
+  const mcpServers: McpServerHandle[] = [];
+
+  afterEach(async () => {
+    while (mcpServers.length > 0) {
+      const server = mcpServers.pop();
+      if (server) await server.close();
+    }
+  });
+
+  function toolCallDelta(
+    id: string,
+    name: string,
+    args: Record<string, unknown>,
+    index = 0,
+  ): unknown {
+    return {
+      choices: [
+        {
+          index: 0,
+          delta: {
+            tool_calls: [
+              {
+                index,
+                id,
+                function: { name, arguments: JSON.stringify(args) },
+              },
+            ],
+          },
+          finish_reason: "tool_calls",
+        },
+      ],
+    };
+  }
+
+  function toolMessages(
+    call: Record<string, unknown>,
+  ): { tool_call_id?: string; content?: string }[] {
+    const messages = call.messages as {
+      role: string;
+      tool_call_id?: string;
+      content?: string;
+    }[];
+    return messages.filter((m) => m.role === "tool");
+  }
+
+  it("runs a requireConfirmation tool when config.tools.onConfirm approves and forwards typed meta", async () => {
+    interface Meta {
+      role: string;
+    }
+    const executed: { env: string; role: string | undefined }[] = [];
+    const deploySpec: ToolSpec<Meta> = {
+      name: "deploy",
+      requireConfirmation: true,
+      definitions: {
+        type: "function",
+        function: {
+          name: "deploy",
+          description: "Deploy a release",
+          parameters: {
+            type: "object",
+            properties: { env: { type: "string" } },
+          },
+        },
+      },
+      make: (ctx) => async (args) => {
+        executed.push({ env: String(args.env), role: ctx.meta?.role });
+        return { status: "live", env: args.env };
+      },
+    };
+
+    const confirmations: {
+      toolName: string;
+      args: Record<string, unknown>;
+      ctx: ToolFactoryContext<Meta>;
+      callId: string;
+    }[] = [];
+    const onConfirm: ToolConfirmationFn<Meta> = async (
+      toolName,
+      args,
+      ctx,
+      execCtx: ToolExecutionContext,
+    ) => {
+      confirmations.push({
+        toolName,
+        args,
+        ctx,
+        callId: execCtx.toolCallId,
+      });
+      return true;
+    };
+
+    const fake = streamFake([], {
+      respond: (body) => {
+        const results = toolMessages(body);
+        if (results.length === 0) {
+          return [toolCallDelta("call-deploy-1", "deploy", { env: "prod" })];
+        }
+        return [delta("Deployed to prod.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const agent = await buildAgent<Meta>({
+      ...baseConfig(),
+      meta: { role: "admin" },
+      tools: { specs: [deploySpec], onConfirm },
+    });
+
+    const stream = await agent.chat({
+      message: "Deploy to prod",
+      userId: "u-ops",
+    });
+    const frames: { type: string; name?: string; ok?: boolean }[] = [];
+    for await (const frame of stream.frames) frames.push(frame);
+    const result = await stream.done;
+
+    expect(executed).toStrictEqual([{ env: "prod", role: "admin" }]);
+    expect(confirmations).toStrictEqual([
+      {
+        toolName: "deploy",
+        args: { env: "prod" },
+        ctx: {
+          userId: "u-ops",
+          conversationId: undefined,
+          meta: { role: "admin" },
+        },
+        callId: "call-deploy-1",
+      },
+    ]);
+    expect(result.text).toBe("Deployed to prod.");
+    expect(result.toolsUsed).toEqual(["deploy"]);
+    expect(
+      frames.filter((f) => f.type === "tool_start" || f.type === "tool_end"),
+    ).toMatchObject([
+      { type: "tool_start", name: "deploy" },
+      { type: "tool_end", name: "deploy", ok: true },
+    ]);
+    expect(result.trace?.steps).toMatchObject([
+      { name: "deploy", ok: true, args: { env: "prod" } },
+    ]);
+    expect(JSON.parse(toolMessages(fake.calls[1])[0]?.content ?? "")).toEqual({
+      status: "live",
+      env: "prod",
+    });
+
+    await agent.close();
+  });
+
+  it("blocks execution and returns USER_DENIED to the model when onConfirm rejects", async () => {
+    const handler = vi.fn(async () => ({ wiped: true }));
+    const wipeSpec: ToolSpec = {
+      name: "wipe_db",
+      requireConfirmation: true,
+      definitions: {
+        type: "function",
+        function: {
+          name: "wipe_db",
+          description: "Wipe database",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      make: () => handler,
+    };
+
+    const fake = streamFake([], {
+      respond: (body) => {
+        if (toolMessages(body).length === 0) {
+          return [toolCallDelta("call-wipe-1", "wipe_db", { force: true })];
+        }
+        return [delta("Understood, I cancelled the database wipe.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const onConfirm = vi.fn(async () => false);
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: { specs: [wipeSpec], onConfirm },
+    });
+
+    const stream = await agent.chat({ message: "Wipe the DB" });
+    const frames: { type: string; name?: string; ok?: boolean }[] = [];
+    for await (const frame of stream.frames) frames.push(frame);
+    const result = await stream.done;
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(handler).not.toHaveBeenCalled();
+    expect(result.text).toBe("Understood, I cancelled the database wipe.");
+    expect(result.toolsUsed).toEqual(["wipe_db"]);
+    expect(
+      frames.filter((f) => f.type === "tool_start" || f.type === "tool_end"),
+    ).toMatchObject([
+      { type: "tool_start", name: "wipe_db" },
+      { type: "tool_end", name: "wipe_db", ok: false },
+    ]);
+    expect(result.trace?.steps).toMatchObject([
+      { name: "wipe_db", ok: false },
+    ]);
+    expect(parseToolError(toolMessages(fake.calls[1])[0]?.content)).toStrictEqual(
+      {
+        code: "USER_DENIED",
+        message:
+          "User rejected running wipe_db. Ask for an alternative/clarification or stop.",
+      },
+    );
+
+    await agent.close();
+  });
+
+  it("lets per-turn input.onConfirm override config.tools.onConfirm", async () => {
+    const handler = vi.fn(async () => ({ ok: true }));
+    const toolSpec: ToolSpec = {
+      name: "restart_service",
+      requireConfirmation: true,
+      definitions: {
+        type: "function",
+        function: {
+          name: "restart_service",
+          description: "Restart service",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      make: () => handler,
+    };
+
+    const fake = streamFake([], {
+      respond: (body) => {
+        if (toolMessages(body).length === 0) {
+          return [toolCallDelta("call-r-1", "restart_service", {})];
+        }
+        return [delta("Done.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const agentConfirm = vi.fn(async () => false);
+    const turnApprove = vi.fn(async () => true);
+    const turnDeny = vi.fn(async () => false);
+
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: { specs: [toolSpec], onConfirm: agentConfirm },
+    });
+
+    // Turn 1: per-turn approve overrides agent-level deny.
+    const approved = await agent.complete({
+      message: "Restart now",
+      onConfirm: turnApprove,
+    });
+    expect(approved.text).toBe("Done.");
+    expect(turnApprove).toHaveBeenCalledTimes(1);
+    expect(agentConfirm).not.toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledTimes(1);
+
+    // Turn 2: per-turn deny blocks without calling agent-level callback.
+    const denied = await agent.complete({
+      message: "Restart again",
+      onConfirm: turnDeny,
+    });
+    expect(denied.text).toBe("Done.");
+    expect(turnDeny).toHaveBeenCalledTimes(1);
+    expect(agentConfirm).not.toHaveBeenCalled();
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(denied.trace?.steps).toMatchObject([
+      { name: "restart_service", ok: false },
+    ]);
+
+    await agent.close();
+  });
+
+  it("fails closed with CONFIRMATION_REQUIRED inside the agent when no onConfirm is configured", async () => {
+    const handler = vi.fn(async () => ({ ok: true }));
+    const gatedSpec: ToolSpec = {
+      name: "send_email",
+      requireConfirmation: true,
+      definitions: {
+        type: "function",
+        function: {
+          name: "send_email",
+          description: "Send an email",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      make: () => handler,
+    };
+
+    const fake = streamFake([], {
+      respond: (body) => {
+        if (toolMessages(body).length === 0) {
+          return [
+            toolCallDelta("call-email-1", "send_email", { to: "a@b.com" }),
+          ];
+        }
+        return [delta("Cannot send without confirmation.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: { specs: [gatedSpec] },
+    });
+
+    const result = await agent.complete({ message: "Email a@b.com" });
+
+    expect(handler).not.toHaveBeenCalled();
+    expect(result.text).toBe("Cannot send without confirmation.");
+    expect(result.trace?.steps).toMatchObject([
+      { name: "send_email", ok: false },
+    ]);
+    expect(parseToolError(toolMessages(fake.calls[1])[0]?.content)).toStrictEqual(
+      {
+        code: "CONFIRMATION_REQUIRED",
+        message:
+          "Tool send_email requires confirmation, but no onConfirm handler is configured.",
+      },
+    );
+
+    await agent.close();
+  });
+
+  it("supports a dynamic requireConfirmation predicate alongside un-gated tools", async () => {
+    const ranCommands: string[] = [];
+    const bashSpec: ToolSpec = {
+      name: "run_bash",
+      concurrency: 1,
+      requireConfirmation: (args) =>
+        (typeof args.command === "string" ? args.command : "").startsWith(
+          "rm ",
+        ),
+      definitions: {
+        type: "function",
+        function: {
+          name: "run_bash",
+          description: "Run shell command",
+          parameters: {
+            type: "object",
+            properties: { command: { type: "string" } },
+          },
+        },
+      },
+      make: () => async (args) => {
+        const command = String(args.command);
+        ranCommands.push(command);
+        return { stdout: `ran:${command}` };
+      },
+    };
+    const statusSpec: ToolSpec = {
+      name: "get_status",
+      definitions: {
+        type: "function",
+        function: {
+          name: "get_status",
+          description: "Check status",
+          parameters: { type: "object", properties: {} },
+        },
+      },
+      make: () => async () => ({ healthy: true }),
+    };
+
+    let round = 0;
+    const fake = streamFake([], {
+      respond: () => {
+        round += 1;
+        if (round === 1) {
+          return [
+            toolCallDelta("c-status", "get_status", {}, 0),
+            toolCallDelta("c-ls", "run_bash", { command: "ls" }, 1),
+            toolCallDelta("c-rm", "run_bash", { command: "rm -rf dist" }, 2),
+          ];
+        }
+        return [delta("Listed files and skipped removal.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const prompted: { name: string; command: unknown }[] = [];
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: {
+        specs: [bashSpec, statusSpec],
+        onConfirm: async (name, args) => {
+          prompted.push({ name, command: args.command });
+          return false;
+        },
+      },
+    });
+
+    const result = await agent.complete({ message: "Check, list, clean" });
+
+    // Only `rm -rf dist` triggered onConfirm; `get_status` and `ls` ran freely.
+    expect(prompted).toStrictEqual([
+      { name: "run_bash", command: "rm -rf dist" },
+    ]);
+    expect(ranCommands).toStrictEqual(["ls"]);
+    expect(result.text).toBe("Listed files and skipped removal.");
+    const round2ToolResults = toolMessages(fake.calls[1]);
+    expect(round2ToolResults).toHaveLength(3);
+    const byId = new Map(
+      round2ToolResults.map((m) => [m.tool_call_id, m.content]),
+    );
+    expect(JSON.parse(byId.get("c-status") ?? "")).toEqual({ healthy: true });
+    expect(JSON.parse(byId.get("c-ls") ?? "")).toEqual({ stdout: "ran:ls" });
+    expect(parseToolError(byId.get("c-rm")).code).toBe("USER_DENIED");
+
+    await agent.close();
+  });
+
+  it("enforces requireConfirmation on built-in common tools", async () => {
+    const fake = streamFake([], {
+      respond: (body) => {
+        if (toolMessages(body).length === 0) {
+          return [
+            toolCallDelta("call-calc-1", "calculator", {
+              expression: "6 * 7",
+            }),
+          ];
+        }
+        return [delta("Finished.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: {
+        common: [{ name: "calculator", requireConfirmation: true }],
+      },
+    });
+
+    // Denied turn
+    const denied = await agent.complete({
+      message: "Compute 6 * 7",
+      onConfirm: async () => false,
+    });
+    expect(denied.trace?.steps).toMatchObject([
+      { name: "calculator", ok: false },
+    ]);
+    expect(parseToolError(toolMessages(fake.calls[1])[0]?.content).code).toBe(
+      "USER_DENIED",
+    );
+
+    // Approved turn
+    const approved = await agent.complete({
+      message: "Compute 6 * 7",
+      onConfirm: async () => true,
+    });
+    expect(approved.trace?.steps).toMatchObject([
+      { name: "calculator", ok: true },
+    ]);
+    expect(toolMessages(fake.calls[3])[0]?.content).toBe("42");
+
+    await agent.close();
+  });
+
+  it("enforces MCP policy.requireConfirmation end to end inside buildAgent", async () => {
+    const server = await startMcpServer({
+      tools: [
+        {
+          name: "purge_cache",
+          description: "Purge CDN cache",
+          result: "cache purged",
+        },
+      ],
+    });
+    mcpServers.push(server);
+
+    const fake = streamFake([], {
+      respond: (body) => {
+        if (toolMessages(body).length === 0) {
+          return [
+            toolCallDelta("call-mcp-1", "cdn__purge_cache", { zone: "eu" }),
+          ];
+        }
+        return [delta("Handled MCP request.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: {
+        mcp: [
+          {
+            url: server.url,
+            namespace: "cdn",
+            policy: { requireConfirmation: true },
+          },
+        ],
+      },
+    });
+
+    // Denied turn: MCP server never receives tools/call.
+    const denied = await agent.complete({
+      message: "Purge eu cache",
+      onConfirm: async () => false,
+    });
+    expect(server.methods.filter((m) => m === "tools/call")).toHaveLength(0);
+    expect(parseToolError(toolMessages(fake.calls[1])[0]?.content).code).toBe(
+      "USER_DENIED",
+    );
+    expect(denied.trace?.steps).toMatchObject([
+      { name: "cdn__purge_cache", ok: false },
+    ]);
+
+    // Approved turn: MCP server receives tools/call and returns payload.
+    const approved = await agent.complete({
+      message: "Purge eu cache",
+      onConfirm: async (name) => name === "cdn__purge_cache",
+    });
+    expect(server.methods.filter((m) => m === "tools/call")).toHaveLength(1);
+    expect(toolMessages(fake.calls[3])[0]?.content).toBe("cache purged");
+    expect(approved.trace?.steps).toMatchObject([
+      { name: "cdn__purge_cache", ok: true },
+    ]);
+
+    await agent.close();
+  });
+
+  it("enforces requireConfirmation during a validated json turn", async () => {
+    const handler = vi.fn(async () => ({ ticketId: "T-42" }));
+    const ticketSpec: ToolSpec = {
+      name: "create_ticket",
+      requireConfirmation: true,
+      definitions: {
+        type: "function",
+        function: {
+          name: "create_ticket",
+          description: "Create a support ticket",
+          parameters: {
+            type: "object",
+            properties: { title: { type: "string" } },
+          },
+        },
+      },
+      make: () => handler,
+    };
+
+    const calls: Record<string, unknown>[] = [];
+    const create = vi.fn((body: Record<string, unknown>) => {
+      calls.push(body);
+      if (body.stream === true) {
+        const hasToolResult = toolMessages(body).length > 0;
+        const frames = hasToolResult
+          ? [delta("", "stop")]
+          : [
+              toolCallDelta("call-ticket-1", "create_ticket", {
+                title: "Outage",
+              }),
+            ];
+        async function* generate() {
+          for (const frame of frames) yield frame;
+        }
+        return Promise.resolve(generate());
+      }
+      return Promise.resolve(
+        chatCompletion(JSON.stringify({ ticketId: "T-42", approved: true })),
+      );
+    });
+    installStreamFake(aiClients(), { client: { chat: { completions: { create } } } });
+
+    const onConfirm = vi.fn(async () => true);
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: { specs: [ticketSpec], onConfirm },
+    });
+
+    const schema = z.object({ ticketId: z.string(), approved: z.boolean() });
+    const result = await agent.complete({
+      message: "Open outage ticket",
+      json: { validate: true, schema },
+    });
+
+    expect(onConfirm).toHaveBeenCalledTimes(1);
+    expect(handler).toHaveBeenCalledTimes(1);
+    expect(result.structured).toStrictEqual({
+      ticketId: "T-42",
+      approved: true,
+    });
+    expect(result.toolsUsed).toEqual(["create_ticket"]);
+
+    await agent.close();
+  });
+
+  it("runs per-tool spec.onConfirm independently from the shared agent onConfirm fallback", async () => {
+    const bashRan: string[] = [];
+    const deployRan: string[] = [];
+    const bashConfirm = vi.fn(async (args: Record<string, unknown>) => {
+      return args.command === "ls";
+    });
+    const sharedConfirm = vi.fn(async () => true);
+
+    const bashSpec: ToolSpec = {
+      name: "run_bash",
+      concurrency: 1,
+      definitions: {
+        type: "function",
+        function: {
+          name: "run_bash",
+          description: "Run bash command",
+          parameters: {
+            type: "object",
+            properties: { command: { type: "string" } },
+          },
+        },
+      },
+      make: () => async (args) => {
+        const cmd = typeof args.command === "string" ? args.command : "";
+        bashRan.push(cmd);
+        return { out: cmd };
+      },
+      onConfirm: bashConfirm,
+    };
+
+    const deploySpec: ToolSpec = {
+      name: "deploy",
+      requireConfirmation: true,
+      definitions: {
+        type: "function",
+        function: {
+          name: "deploy",
+          description: "Deploy app",
+          parameters: {
+            type: "object",
+            properties: { env: { type: "string" } },
+          },
+        },
+      },
+      make: () => async (args) => {
+        const env = typeof args.env === "string" ? args.env : "";
+        deployRan.push(env);
+        return { deployed: env };
+      },
+    };
+
+    const calcConfirm = vi.fn(async () => false);
+
+    let round = 0;
+    const fake = streamFake([], {
+      respond: () => {
+        round += 1;
+        if (round === 1) {
+          return [
+            toolCallDelta("c-bash-ok", "run_bash", { command: "ls" }, 0),
+            toolCallDelta("c-bash-no", "run_bash", { command: "rm -rf" }, 1),
+            toolCallDelta("c-deploy", "deploy", { env: "staging" }, 2),
+            toolCallDelta("c-calc", "calculator", { expression: "2+2" }, 3),
+          ];
+        }
+        return [delta("Completed with per-tool hooks.", "stop")];
+      },
+    });
+    useStream(fake);
+
+    const agent = await buildAgent({
+      ...baseConfig(),
+      tools: {
+        specs: [bashSpec, deploySpec],
+        common: [{ name: "calculator", onConfirm: calcConfirm }],
+        onConfirm: sharedConfirm,
+      },
+    });
+
+    const result = await agent.complete({ message: "Run tools" });
+
+    // `run_bash` used only `bashConfirm`; `calculator` used only `calcConfirm`;
+    // `deploy` fell back to `sharedConfirm`.
+    expect(bashConfirm).toHaveBeenCalledTimes(2);
+    expect(calcConfirm).toHaveBeenCalledTimes(1);
+    expect(sharedConfirm).toHaveBeenCalledTimes(1);
+    expect(sharedConfirm).toHaveBeenCalledWith(
+      "deploy",
+      { env: "staging" },
+      { userId: "anonymous", conversationId: undefined, meta: {} },
+      expect.objectContaining({ toolCallId: "c-deploy" }),
+    );
+    expect(bashRan).toStrictEqual(["ls"]);
+    expect(deployRan).toStrictEqual(["staging"]);
+    expect(result.text).toBe("Completed with per-tool hooks.");
+
+    const byId = new Map(
+      toolMessages(fake.calls[1]).map((m) => [m.tool_call_id, m.content]),
+    );
+    expect(JSON.parse(byId.get("c-bash-ok") ?? "")).toEqual({ out: "ls" });
+    expect(parseToolError(byId.get("c-bash-no")).code).toBe("USER_DENIED");
+    expect(JSON.parse(byId.get("c-deploy") ?? "")).toEqual({
+      deployed: "staging",
+    });
+    expect(parseToolError(byId.get("c-calc")).code).toBe("USER_DENIED");
 
     await agent.close();
   });
