@@ -30,6 +30,12 @@ export interface GetDocumentOptions {
    * @default 10
    */
   maxChunksPerRead?: number;
+  /**
+   * Include the document's stored JSON metadata in the tool result.
+   *
+   * @default false
+   */
+  returnDocumentMeta?: boolean;
 }
 
 /**
@@ -50,6 +56,7 @@ export function getDocument(
     maxDocTokens = 3_000,
     chunkTokenCap = 1_000,
     maxChunksPerRead = 10,
+    returnDocumentMeta = false,
   } = options;
 
   const log = getConfiguration().logger;
@@ -84,6 +91,7 @@ export function getDocument(
         maxDocTokens,
         chunkTokenCap,
         maxChunksPerRead,
+        returnDocumentMeta,
       );
 
       if (!res)

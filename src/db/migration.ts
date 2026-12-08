@@ -29,10 +29,13 @@ export function createLibMigrator(
 
         await db.schema
           .createTable("documents")
+          .ifNotExists()
           .$call(addSerialPk)
           .addColumn("created_at", tsType, (c) =>
             c.notNull().defaultTo(sql`CURRENT_TIMESTAMP`),
           )
+          .addColumn("source", "varchar(64)")
+          .addColumn("partial_meta_data", jsonType)
           .addColumn("user_id", "varchar(500)")
           .addColumn("raw_content", "text", (c) => c.notNull())
           .addColumn("content_hash", "varchar(64)", (c) => c.notNull().unique())
@@ -41,6 +44,7 @@ export function createLibMigrator(
 
         await db.schema
           .createTable("document_chunks")
+          .ifNotExists()
           .$call(addSerialPk)
           .addColumn("created_at", tsType, (c) =>
             c.notNull().defaultTo(sql`CURRENT_TIMESTAMP`),
@@ -55,12 +59,14 @@ export function createLibMigrator(
 
         await db.schema
           .createIndex("document_chunks_document_id_chunk_index_idx")
+          .ifNotExists()
           .on("document_chunks")
           .columns(["document_id", "chunk_index"])
           .execute();
 
         await db.schema
           .createTable("conversations")
+          .ifNotExists()
           .$call(addSerialPk)
           .addColumn("user_id", "varchar(500)", (c) => c.notNull())
           .addColumn("title", "varchar(500)")
@@ -76,6 +82,7 @@ export function createLibMigrator(
 
         await db.schema
           .createTable("messages")
+          .ifNotExists()
           .$call(addSerialPk)
           .addColumn("conversation_id", "integer", (c) =>
             c.notNull().references("conversations.id"),
@@ -92,6 +99,7 @@ export function createLibMigrator(
 
         await db.schema
           .createTable("runs")
+          .ifNotExists()
           .addColumn("id", "varchar(64)", (c) => c.primaryKey())
           .addColumn("kind", "varchar(32)", (c) => c.notNull())
           .addColumn("status", "varchar(32)", (c) =>

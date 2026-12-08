@@ -61,7 +61,7 @@ const COMMON_TOOLS: readonly ChatCompletionTool[] = [
     function: {
       name: "list_documents",
       description:
-        "List stored documents for the current user (newest first) with id, title, createdAt, chunkCount, and a short text preview.\n" +
+        "List stored documents for the current user (newest first) with id, title, createdAt, chunkCount, metadata, and a short text preview.\n" +
         "Use this when the user asks what documents or files exist, or to discover a documentId before calling get_document.\n" +
         "Supports optional limit (1–100, default 20) and offset (default 0) pagination; check hasMore and total to walk additional pages.",
       parameters: z.toJSONSchema(listDocumentsParams, { io: "input" }),
@@ -81,7 +81,7 @@ const COMMON_TOOLS: readonly ChatCompletionTool[] = [
     function: {
       name: "search_db",
       description:
-        "Search the stored documents by meaning, using vector similarity over their chunks. Returns the best-matching chunks with their document id, chunk index and source title. Use it to find which document answers a question, then get_document to read it in full.",
+        "Search the stored documents by meaning, using vector similarity over their chunks. Returns the best-matching chunks with their document id, chunk index, source and title. Use it to find which document answers a question, then get_document to read it in full.",
       parameters: z.toJSONSchema(searchParams, { io: "input" }),
     },
   },

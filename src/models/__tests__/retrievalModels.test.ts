@@ -6,7 +6,7 @@ import type { Kysely } from "kysely";
 import z from "zod";
 import { aiClients, getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
-import { toVec } from "~/db/utils.js";
+import { fromJson, toVec } from "~/db/utils.js";
 import { libLog, libLogger } from "~~/test/test-utils/logger";
 import { truncateAll } from "~~/test/test-utils/services";
 import {
@@ -63,6 +63,8 @@ async function insertDocument(
     userId?: string | null;
     hash?: string;
     createdAt?: string;
+    source?: string | null;
+    meta?: unknown;
     chunks?: { index: number; text: string; embedding?: number[] | null }[];
   } = {},
 ): Promise<number> {
@@ -73,6 +75,9 @@ async function insertDocument(
       raw_content: args.rawContent ?? "document body",
       content_hash: args.hash ?? `hash-${String(Math.random()).slice(2)}`,
       user_id: args.userId === undefined ? "u-1" : args.userId,
+      source: args.source ?? null,
+      partial_meta_data:
+        args.meta === undefined ? null : JSON.stringify(args.meta),
       ...(args.createdAt === undefined ? {} : { created_at: args.createdAt }),
     })
     .returning("id")
@@ -130,6 +135,108 @@ describe("fetchRelevantChunks", () => {
     });
     // An exact match is similarity 1 for cosine distance.
     expect(results[0].similarity).toBeCloseTo(1, 5);
+  });
+
+  it("returns each chunk's document source", async () => {
+    await insertDocument(db, {
+      title: "scraped page",
+      source: "scraped",
+      chunks: [{ index: 0, text: "from a crawl", embedding: axis(0) }],
+    });
+    await insertDocument(db, {
+      title: "uploaded file",
+      source: "uploaded",
+      chunks: [{ index: 0, text: "from an upload", embedding: axis(0) }],
+    });
+
+    const results = await models.fetchRelevantChunks(axis(0), 10, 0, 0.1);
+
+    const sourceByText = new Map(
+      results.map((chunk) => [chunk.chunkText, chunk.chunk_source]),
+    );
+    expect(sourceByText.get("from a crawl")).toBe("scraped");
+    expect(sourceByText.get("from an upload")).toBe("uploaded");
+  });
+
+  it("reports a null source for a document ingested without one", async () => {
+    await insertDocument(db, {
+      chunks: [{ index: 0, text: "no source", embedding: axis(0) }],
+    });
+
+    const results = await models.fetchRelevantChunks(axis(0), 10, 0, 0.1);
+
+    expect(results[0]?.chunk_source).toBeNull();
+  });
+
+  it("narrows results to one source when asked", async () => {
+    await insertDocument(db, {
+      title: "scraped page",
+      source: "scraped",
+      chunks: [
+        { index: 0, text: "crawled chunk", embedding: axis(0) },
+        // A second chunk above the threshold proves the filter keeps every
+        // matching chunk of a document, not just the first.
+        { index: 1, text: "crawled chunk two", embedding: axis(0) },
+      ],
+    });
+    await insertDocument(db, {
+      title: "uploaded file",
+      source: "uploaded",
+      chunks: [{ index: 0, text: "uploaded chunk", embedding: axis(0) }],
+    });
+
+    const scraped = await models.fetchRelevantChunks(
+      axis(0),
+      10,
+      0,
+      0.1,
+      undefined,
+      "scraped",
+    );
+    expect(scraped.map((chunk) => chunk.chunkText).sort()).toEqual([
+      "crawled chunk",
+      "crawled chunk two",
+    ]);
+
+    const uploaded = await models.fetchRelevantChunks(
+      axis(0),
+      10,
+      0,
+      0.1,
+      undefined,
+      "uploaded",
+    );
+    expect(uploaded.map((chunk) => chunk.chunkText)).toEqual([
+      "uploaded chunk",
+    ]);
+
+    // Omitted source searches every source again.
+    const everything = await models.fetchRelevantChunks(axis(0), 10, 0, 0.1);
+    expect(everything).toHaveLength(3);
+  });
+
+  it("combines the source filter with the owner filter", async () => {
+    await insertDocument(db, {
+      userId: "u-1",
+      source: "scraped",
+      chunks: [{ index: 0, text: "mine", embedding: axis(0) }],
+    });
+    await insertDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+      chunks: [{ index: 0, text: "theirs", embedding: axis(0) }],
+    });
+
+    const results = await models.fetchRelevantChunks(
+      axis(0),
+      10,
+      0,
+      0.1,
+      "u-1",
+      "scraped",
+    );
+
+    expect(results.map((chunk) => chunk.chunkText)).toEqual(["mine"]);
   });
 
   it("excludes chunks below the similarity threshold", async () => {
@@ -518,6 +625,70 @@ describe("readToolDocument", () => {
     expect(chunk.content).toHaveLength(400);
   });
 
+  it("returns the document source and only includes metadata when asked", async () => {
+    const documentId = await insertDocument(db, {
+      title: "crawled",
+      source: "scraped",
+      meta: { url: "https://docs.acme.test/pricing" },
+      chunks: [{ index: 0, text: "body", embedding: axis(0) }],
+    });
+
+    const withoutMeta = (await models.readToolDocument("u-1", {
+      documentId,
+    })) as { source: string | null; partial_meta_data?: unknown };
+
+    expect(withoutMeta.source).toBe("scraped");
+    expect(withoutMeta).not.toHaveProperty("partial_meta_data");
+
+    const withMeta = (await models.readToolDocument(
+      "u-1",
+      { documentId },
+      4,
+      3_000,
+      1_000,
+      10,
+      true,
+    )) as { source: string | null; partial_meta_data?: unknown };
+
+    expect(withMeta.source).toBe("scraped");
+    expect(withMeta.partial_meta_data).toEqual({
+      url: "https://docs.acme.test/pricing",
+    });
+
+    // The chunked branch returns the same fields as the inline one.
+    const chunked = (await models.readToolDocument(
+      "u-1",
+      { documentId, chunkStart: 0, chunkEnd: 0 },
+      4,
+      3_000,
+      1_000,
+      10,
+      true,
+    )) as { source: string | null; partial_meta_data?: unknown };
+
+    expect(chunked.source).toBe("scraped");
+    expect(chunked.partial_meta_data).toEqual({
+      url: "https://docs.acme.test/pricing",
+    });
+  });
+
+  it("omits metadata for a document that has none even when asked", async () => {
+    const documentId = await insertDocument(db, { rawContent: "plain" });
+
+    const result = (await models.readToolDocument(
+      "u-1",
+      { documentId },
+      4,
+      3_000,
+      1_000,
+      10,
+      true,
+    )) as { source: string | null; partial_meta_data?: unknown };
+
+    expect(result.source).toBeNull();
+    expect(result).not.toHaveProperty("partial_meta_data");
+  });
+
   it("requires chunkEnd when chunkStart is supplied", async () => {
     const documentId = await insertDocument(db, { rawContent: "body" });
 
@@ -559,6 +730,94 @@ describe("saveUploadedScrappedFile", () => {
     const chunks = await db.selectFrom("document_chunks").selectAll().execute();
     expect(chunks.length).toBeGreaterThan(0);
     expect(chunks[0].document_id).toBe(document.id);
+  });
+
+  it("stores the source and metadata it is given", async () => {
+    const prepared = await prepareScrape(
+      "Crawled page",
+      "body text",
+      { url: "https://docs.acme.test/pricing" },
+      { maxTokens: 100, overlapTokens: 0 },
+    );
+
+    const saved = await models.savePreparedDocument(
+      {
+        title: prepared.title,
+        source: "scraped",
+        partial_meta_data: { url: "https://docs.acme.test/pricing" },
+        fullContent: prepared.fullContent,
+        chunks: prepared.chunks,
+      },
+      "u-1",
+    );
+
+    expect(saved.status).toBe("ingested");
+
+    const stored = await db
+      .selectFrom("documents")
+      .select(["source", "partial_meta_data"])
+      .executeTakeFirstOrThrow();
+
+    expect(stored.source).toBe("scraped");
+    expect(fromJson(stored.partial_meta_data ?? "null")).toEqual({
+      url: "https://docs.acme.test/pricing",
+    });
+  });
+
+  it("defaults the source and metadata to null when they are omitted", async () => {
+    const prepared = await prepareScrape(
+      "Plain",
+      "body text",
+      {},
+      { maxTokens: 100, overlapTokens: 0 },
+    );
+
+    await models.savePreparedDocument(
+      {
+        title: prepared.title,
+        fullContent: prepared.fullContent,
+        chunks: prepared.chunks,
+      },
+      "u-1",
+    );
+
+    const stored = await db
+      .selectFrom("documents")
+      .select(["source", "partial_meta_data"])
+      .executeTakeFirstOrThrow();
+
+    expect(stored.source).toBeNull();
+    expect(stored.partial_meta_data).toBeNull();
+  });
+
+  it("keeps the source and metadata from each uploaded source", async () => {
+    const results = await models.saveUploadedScrappedFile(
+      [
+        {
+          name: "crawl.md",
+          data: "crawled body",
+          source: "scraped",
+          partial_meta_data: { url: "https://docs.acme.test/pricing" },
+        },
+        { name: "upload.md", data: "uploaded body", source: "uploaded" },
+      ],
+      "u-1",
+    );
+
+    expect(results.ingested).toEqual(["crawl.md", "upload.md"]);
+
+    const stored = await db
+      .selectFrom("documents")
+      .select(["title", "source", "partial_meta_data"])
+      .orderBy("id", "asc")
+      .execute();
+
+    expect(stored[0]).toMatchObject({ title: "crawl.md", source: "scraped" });
+    expect(fromJson(stored[0]?.partial_meta_data ?? null)).toEqual({
+      url: "https://docs.acme.test/pricing",
+    });
+    expect(stored[1]).toMatchObject({ title: "upload.md", source: "uploaded" });
+    expect(stored[1]?.partial_meta_data).toBeNull();
   });
 
   it("skips a duplicate body even under a different filename", async () => {

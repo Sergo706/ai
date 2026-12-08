@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
 import { aiClients, getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
-import { toVec } from "~/db/utils.js";
+import { toJson, toVec } from "~/db/utils.js";
 import { calculator } from "~/tools/common-tools-handlers/calculator.js";
 import { getDocument } from "~/tools/common-tools-handlers/getDocument.js";
 import { listDocuments } from "~/tools/common-tools-handlers/listDocuments.js";
@@ -46,6 +46,8 @@ async function seedDocument(
     rawContent?: string;
     userId?: string | null;
     hash?: string;
+    source?: string | null;
+    meta?: unknown;
     chunks?: { index: number; text: string; embedding: number[] }[];
   } = {},
 ): Promise<number> {
@@ -56,6 +58,8 @@ async function seedDocument(
       raw_content: args.rawContent ?? "the body",
       content_hash: args.hash ?? `hash-${String(Math.random()).slice(2)}`,
       user_id: args.userId === undefined ? "u-1" : args.userId,
+      source: args.source ?? null,
+      partial_meta_data: args.meta === undefined ? null : toJson(args.meta),
     })
     .returning("id")
     .executeTakeFirstOrThrow();
@@ -443,6 +447,54 @@ describe("listDocuments tool", () => {
     });
   });
 
+  it("always returns each document's source and omits metadata unless asked", async () => {
+    const withSourceId = await seedDocument(db, {
+      title: "Crawled page",
+      userId: "u-1",
+      source: "scraped",
+      meta: { url: "https://docs.acme.test/pricing" },
+    });
+    const withoutSourceId = await seedDocument(db, {
+      title: "Uploaded file",
+      userId: "u-1",
+    });
+
+    const plain = (await tools.listDocuments("u-1")({}, ctx)) as {
+      documents: {
+        id: number;
+        source: string | null;
+        partial_meta_data?: unknown;
+      }[];
+    };
+
+    const byId = new Map(plain.documents.map((doc) => [doc.id, doc]));
+    expect(byId.get(withSourceId)?.source).toBe("scraped");
+    expect(byId.get(withoutSourceId)?.source).toBeNull();
+    // The meta column is not even read when `returnMeta` is off, so the key
+    // must be absent rather than present-and-null.
+    expect(byId.get(withSourceId)).not.toHaveProperty("partial_meta_data");
+
+    const withMeta = (await tools.listDocuments("u-1", {
+      returnMeta: true,
+    })({}, ctx)) as {
+      documents: {
+        id: number;
+        source: string | null;
+        partial_meta_data?: unknown;
+      }[];
+    };
+
+    const metaById = new Map(withMeta.documents.map((doc) => [doc.id, doc]));
+    expect(metaById.get(withSourceId)?.source).toBe("scraped");
+    expect(metaById.get(withSourceId)?.partial_meta_data).toEqual({
+      url: "https://docs.acme.test/pricing",
+    });
+    // A document with no stored metadata still has no key, not a null one.
+    expect(metaById.get(withoutSourceId)).not.toHaveProperty(
+      "partial_meta_data",
+    );
+  });
+
   it("paginates with limit and offset and reports hasMore accurately", async () => {
     const ids: number[] = [];
     for (let i = 1; i <= 5; i += 1) {
@@ -686,6 +738,72 @@ describe("getDocument tool", () => {
     })({ documentId }, ctx);
 
     expect((result as { content: string }).content).toHaveLength(20);
+  });
+
+  it("returns the document source and only includes metadata when asked", async () => {
+    const documentId = await seedDocument(db, {
+      title: "Crawled page",
+      rawContent: "page body",
+      source: "scraped",
+      meta: { url: "https://docs.acme.test/pricing" },
+      chunks: [
+        {
+          index: 0,
+          text: "page body",
+          embedding: embeddingVector("page body", DIMENSIONS),
+        },
+      ],
+    });
+
+    const withoutMeta = (await tools.getDocument("u-1")(
+      { documentId },
+      ctx,
+    )) as {
+      source: string | null;
+      partial_meta_data?: unknown;
+    };
+
+    expect(withoutMeta.source).toBe("scraped");
+    expect(withoutMeta).not.toHaveProperty("partial_meta_data");
+
+    const withMeta = (await tools.getDocument("u-1", {
+      returnDocumentMeta: true,
+    })({ documentId }, ctx)) as {
+      source: string | null;
+      partial_meta_data?: unknown;
+    };
+
+    expect(withMeta.source).toBe("scraped");
+    expect(withMeta.partial_meta_data).toEqual({
+      url: "https://docs.acme.test/pricing",
+    });
+
+    // The chunked branch has to carry the same fields, not just the inline one.
+    const chunked = (await tools.getDocument("u-1", {
+      returnDocumentMeta: true,
+    })({ documentId, chunkStart: 0, chunkEnd: 0 }, ctx)) as {
+      source: string | null;
+      partial_meta_data?: unknown;
+    };
+
+    expect(chunked.source).toBe("scraped");
+    expect(chunked.partial_meta_data).toEqual({
+      url: "https://docs.acme.test/pricing",
+    });
+  });
+
+  it("reports a null source for a document ingested without one", async () => {
+    const documentId = await seedDocument(db, { title: "Plain upload" });
+
+    const result = (await tools.getDocument("u-1", {
+      returnDocumentMeta: true,
+    })({ documentId }, ctx)) as {
+      source: string | null;
+      partial_meta_data?: unknown;
+    };
+
+    expect(result.source).toBeNull();
+    expect(result).not.toHaveProperty("partial_meta_data");
   });
 
   it("reports DOCUMENT_FAILED when the read itself throws", async () => {

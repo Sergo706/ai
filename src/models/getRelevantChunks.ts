@@ -18,6 +18,8 @@ export interface RelevantChunk {
   retrievedAt: Date | string;
   /** Cosine similarity to the query, from 0 to 1. */
   similarity: number;
+  /** The source of the chunk */
+  chunk_source: string | null;
 }
 
 /**
@@ -31,6 +33,9 @@ export interface RelevantChunk {
  * @default offset 0
  * @param similarityThreshold - Minimum similarity to include.
  * @default similarityThreshold 0.1
+ * @param userId - Owner to filter by, when documents are scoped per user.
+ * @param source - Document source to filter by, e.g. `"uploaded"`. Ignored when
+ *   omitted, so chunks from every source are searched.
  * @returns Matching chunks, most similar first.
  */
 export async function fetchRelevantChunks(
@@ -39,6 +44,7 @@ export async function fetchRelevantChunks(
   offset = 0,
   similarityThreshold = 0.1,
   userId?: string,
+  source?: string,
 ): Promise<RelevantChunk[]> {
   const { dimensions } = getConfiguration().embeddingConfig;
 
@@ -68,6 +74,7 @@ export async function fetchRelevantChunks(
       "c.chunk_index as chunkIndex",
       "c.chunk_text as chunkText",
       "d.title as title",
+      "d.source as chunk_source",
       "d.created_at as retrievedAt",
     ])
     .select(similarity.as("similarity"))
@@ -76,6 +83,10 @@ export async function fetchRelevantChunks(
 
   if (userId) {
     query = query.where("d.user_id", "=", userId);
+  }
+
+  if (source) {
+    query = query.where("d.source", "=", source);
   }
 
   return query.orderBy(distance, "asc").limit(limit).offset(offset).execute();

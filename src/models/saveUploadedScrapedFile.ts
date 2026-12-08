@@ -1,6 +1,6 @@
 import { chunkProcess } from "@riavzon/utils";
 import { getConfiguration, getDb } from "../config/config";
-import { toVec } from "../db/utils";
+import { toJson, toVec } from "../db/utils";
 import { prepareScrape, type PrepareScrapeOptions } from "../rag/prepareScrape";
 import type { PreparedChunk, PreparedScrape } from "../types/PrepareScrape";
 import { generateHash } from "../utils/hash";
@@ -26,9 +26,13 @@ export interface Results {
 }
 
 /** Already-embedded document ready to persist via {@link savePreparedDocument}. */
-export interface SavePreparedDocumentInput<C = unknown> {
+export interface SavePreparedDocumentInput<C = unknown, M = unknown> {
   /** Document title stored on `documents.title`. */
   title: string;
+  /** Where the document came from, stored on `documents.source`. */
+  source?: string | null;
+  /** Arbitrary JSON attached to the document, stored on `documents.partial_meta_data`. */
+  partial_meta_data?: M | null;
   /** Full document body stored on `documents.raw_content`. */
   fullContent: string;
   /** Embedded chunks to store on `document_chunks`. */
@@ -74,11 +78,15 @@ export type SavePreparedDocumentResult =
     };
 
 /** One file to ingest: a browser `File`, or raw text/bytes with a name. */
-export type UploadSource<T = unknown> =
+export type UploadSource<T = unknown, M = unknown> =
   | File
   | {
       name: string;
       data: string | Uint8Array | Buffer;
+      /** Where the document came from, stored on `documents.source`. */
+      source?: string | null;
+      /** Arbitrary JSON attached to the document, stored on `documents.partial_meta_data`. */
+      partial_meta_data?: M | null;
       /**
        * Per-source payload handed to `prepare.formatter` and `prepare.chunkMeta`.
        * Overrides `options.jsonData` for this item.
@@ -87,7 +95,8 @@ export type UploadSource<T = unknown> =
     };
 
 /** A form submission, or an explicit list of sources. */
-export type UploadSources<T = unknown> = FormData | readonly UploadSource<T>[];
+export type UploadSources<T = unknown, M = unknown> =
+  FormData | readonly UploadSource<T, M>[];
 
 function hashDocumentContent(content: string, userId?: string): string {
   return userId !== undefined
@@ -157,11 +166,17 @@ async function extractBinaryText(
   return buffer.toString("utf-8");
 }
 
-async function readSource<T>(
-  source: UploadSource<T>,
+async function readSource<T, M>(
+  source: UploadSource<T, M>,
   pdfOptions: Omit<ReadPdfParams, "fileBuffer"> | undefined,
   warnMissingExceljs: (filename: string) => void,
-): Promise<{ filename: string; text: string; jsonData?: T }> {
+): Promise<{
+  filename: string;
+  text: string;
+  source?: string | null;
+  partial_meta_data?: M | null;
+  jsonData?: T;
+}> {
   if (!("data" in source)) {
     const buffer = Buffer.from(await source.arrayBuffer());
     const text = await extractBinaryText(
@@ -173,9 +188,15 @@ async function readSource<T>(
     );
     return { filename: source.name, text };
   }
-  const { name, data, jsonData } = source;
+  const { name, data, jsonData, source: origin, partial_meta_data } = source;
   if (typeof data === "string") {
-    return { filename: name, text: data, jsonData };
+    return {
+      filename: name,
+      text: data,
+      jsonData,
+      source: origin,
+      partial_meta_data,
+    };
   }
   const text = await extractBinaryText(
     toBuffer(data),
@@ -184,12 +205,14 @@ async function readSource<T>(
     pdfOptions,
     warnMissingExceljs,
   );
-  return { filename: name, text, jsonData };
+  return { filename: name, text, jsonData, source: origin, partial_meta_data };
 }
 
-function listSources<T>(files: UploadSources<T>): readonly UploadSource<T>[] {
+function listSources<T, M>(
+  files: UploadSources<T, M>,
+): readonly UploadSource<T, M>[] {
   if (!(files instanceof FormData)) return files;
-  const out: UploadSource<T>[] = [];
+  const out: UploadSource<T, M>[] = [];
   for (const value of files.values()) {
     if (typeof value !== "string") out.push(value);
   }
@@ -217,8 +240,8 @@ function listSources<T>(files: UploadSources<T>): readonly UploadSource<T>[] {
  * );
  * ```
  */
-export async function savePreparedDocument<C = unknown>(
-  input: SavePreparedDocumentInput<C>,
+export async function savePreparedDocument<C = unknown, M = unknown>(
+  input: SavePreparedDocumentInput<C, M>,
   userId?: string,
   options: SavePreparedDocumentOptions = {},
 ): Promise<SavePreparedDocumentResult> {
@@ -246,6 +269,8 @@ export async function savePreparedDocument<C = unknown>(
       .insertInto("documents")
       .values({
         title: input.title,
+        source: input.source?.toLowerCase().trim() ?? null,
+        partial_meta_data: toJson(input.partial_meta_data),
         raw_content: input.fullContent,
         content_hash: documentHash,
         user_id: userId ?? null,
@@ -344,8 +369,12 @@ export interface SaveUploadedScrappedFileOptions<T = unknown, C = undefined> {
  * const { ingested, documentIds } = await saveUploadedScrappedFile(formData, userId);
  * ```
  */
-export async function saveUploadedScrappedFile<T = unknown, C = undefined>(
-  files: UploadSources<T>,
+export async function saveUploadedScrappedFile<
+  T = unknown,
+  C = undefined,
+  M = unknown,
+>(
+  files: UploadSources<T, M>,
   userId?: string,
   options: SaveUploadedScrappedFileOptions<T, C> = {},
 ): Promise<Results> {
@@ -408,6 +437,8 @@ export async function saveUploadedScrappedFile<T = unknown, C = undefined>(
       const saved = await savePreparedDocument(
         {
           title: prepared.title,
+          source: read.source?.toLowerCase().trim() ?? null,
+          partial_meta_data: read.partial_meta_data ?? null,
           fullContent: prepared.fullContent,
           chunks,
         },

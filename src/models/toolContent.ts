@@ -1,6 +1,7 @@
 import { sql } from "kysely";
 import type z from "zod";
 import { getDb } from "../config/config";
+import { fromJson } from "../db/utils";
 import {
   documentParams,
   listDocumentsParams,
@@ -29,9 +30,12 @@ function truncateToTokens(
  * @default CHARS_PER_TOKEN 4
  * @param MAX_DOC_TOKENS - Whole-document ceiling; anything past it is dropped.
  * @param MAX_CHUNKS - Maximum chunks to read.
- * @returns The document text, whether it was truncated, and row metadata.
+ * @param returnDocumentMeta - When `true`, include the document's
+ *   `partial_meta_data` if it has any. @default false
+ * @returns The document text, its `source`, whether it was truncated, and row
+ *   metadata.
  */
-export async function readToolDocument(
+export async function readToolDocument<M = unknown>(
   userId: string,
   args: z.infer<typeof documentParams>,
   CHARS_PER_TOKEN = 4,
@@ -41,6 +45,7 @@ export async function readToolDocument(
   CHUNK_TOKEN_CAP = envInt("DOCUMENT_CHUNK_TOKENS", 1000),
   /** Chunks returned by one read. The tool schema allows at most 10. */
   MAX_CHUNKS_PER_READ = 10,
+  returnDocumentMeta = false,
 ) {
   const MAX_INLINE_CHARS = MAX_DOC_TOKENS * CHARS_PER_TOKEN * 2;
   const { documentId, chunkStart, chunkEnd } = args;
@@ -49,7 +54,17 @@ export async function readToolDocument(
   const document = await getDb()
     .selectFrom("documents as d")
     .leftJoin("document_chunks as c", "c.document_id", "d.id")
-    .select(["d.id as id", "d.title as title", "d.created_at as createdAt"])
+    .select([
+      "d.id as id",
+      "d.title as title",
+      "d.source as source",
+      "d.created_at as createdAt",
+    ])
+    .select(
+      returnDocumentMeta
+        ? sql<string | null>`d.partial_meta_data`.as("partialMetaData")
+        : sql<string | null>`null`.as("partialMetaData"),
+    )
     .select(
       isChunkedRequest
         ? sql<string>`''`.as("rawContent")
@@ -65,12 +80,30 @@ export async function readToolDocument(
     .select(sql<number>`count(c.id)`.as("chunkCount"))
     .where("d.id", "=", documentId)
     .where("d.user_id", "=", userId)
-    .groupBy(["d.id", "d.title", "d.created_at", "d.raw_content"])
+    .groupBy(
+      returnDocumentMeta
+        ? [
+            "d.id",
+            "d.title",
+            "d.source",
+            "d.created_at",
+            "d.partial_meta_data",
+            "d.raw_content",
+          ]
+        : ["d.id", "d.title", "d.source", "d.created_at", "d.raw_content"],
+    )
     .executeTakeFirst();
 
   if (!document) return null;
 
   const chunkCount = document.chunkCount;
+
+  const meta =
+    returnDocumentMeta && document.partialMetaData !== null
+      ? fromJson<M>(document.partialMetaData)
+      : null;
+
+  const metaFields = meta === null ? {} : { partial_meta_data: meta };
 
   if (!isChunkedRequest) {
     const { text: safeContent, truncated } = truncateToTokens(
@@ -82,6 +115,8 @@ export async function readToolDocument(
     return {
       id: document.id,
       title: truncateToTokens(document.title, 100, CHARS_PER_TOKEN).text,
+      source: document.source ?? null,
+      ...metaFields,
       content: safeContent,
       truncated: Boolean(document.isLargeFile) || truncated,
       chunkCount,
@@ -113,6 +148,8 @@ export async function readToolDocument(
   return {
     id: document.id,
     title: truncateToTokens(document.title, 100, CHARS_PER_TOKEN).text,
+    source: document.source ?? null,
+    ...metaFields,
     chunkCount,
     chunkStart,
     chunkEnd,
@@ -133,17 +170,26 @@ export async function readToolDocument(
 }
 
 /** One document summary returned by {@link listToolDocuments}. */
-export interface ListedToolDocument {
+export interface ListedToolDocument<M = unknown> {
   id: number;
   title: string;
+  /** Where the document came from, or `null` when it was not recorded. */
+  source: string | null;
+  /**
+   * JSON stored with the document.
+   *
+   * Present only when `ListToolDocumentsOptions.returnMeta` is `true` and the
+   * document actually has meta data.
+   */
+  partial_meta_data?: M;
   createdAt: string;
   chunkCount: number;
   preview: string;
 }
 
 /** Paginated document listing returned by {@link listToolDocuments}. */
-export interface ListToolDocumentsResult {
-  documents: ListedToolDocument[];
+export interface ListToolDocumentsResult<M = unknown> {
+  documents: ListedToolDocument<M>[];
   total: number;
   limit: number;
   offset: number;
@@ -160,6 +206,15 @@ export interface ListToolDocumentsOptions {
   previewChars?: number;
   /** Fallback characters-per-token estimate for title truncation. @default 4 */
   charsPerToken?: number;
+  /**
+   * Include each document's `partial_meta_data` when it has one.
+   *
+   * `source` is always returned. Leaving this `false` skips reading the meta
+   * column, so the listing stays cheap.
+   *
+   * @default false
+   */
+  returnMeta?: boolean;
 }
 
 function formatPreview(
@@ -189,11 +244,11 @@ function formatPreview(
  * @param options - Page size and preview ceilings.
  * @returns Paginated document metadata scoped strictly to `userId`.
  */
-export async function listToolDocuments(
+export async function listToolDocuments<M = unknown>(
   userId: string,
   args: z.infer<typeof listDocumentsParams> = {},
   options: ListToolDocumentsOptions = {},
-): Promise<ListToolDocumentsResult> {
+): Promise<ListToolDocumentsResult<M>> {
   const maxLimit = Math.max(1, options.maxLimit ?? 100);
   const defaultLimit = Math.min(
     maxLimit,
@@ -204,6 +259,7 @@ export async function listToolDocuments(
   const offset = Math.max(0, args.offset ?? 0);
   const previewChars = Math.max(0, options.previewChars ?? 200);
   const charsPerToken = options.charsPerToken ?? 4;
+  const returnMeta = options.returnMeta ?? false;
 
   const countRow = await getDb()
     .selectFrom("documents")
@@ -227,7 +283,17 @@ export async function listToolDocuments(
 
   const rows = await getDb()
     .selectFrom("documents as d")
-    .select(["d.id as id", "d.title as title", "d.created_at as createdAt"])
+    .select([
+      "d.id as id",
+      "d.title as title",
+      "d.source as source",
+      "d.created_at as createdAt",
+    ])
+    .select(
+      returnMeta
+        ? sql<string | null>`d.partial_meta_data`.as("partialMetaData")
+        : sql<string | null>`null`.as("partialMetaData"),
+    )
     .select(
       previewFetchChars > 0
         ? sql<string>`substr(d.raw_content, 1, ${sql.lit(previewFetchChars)})`.as(
@@ -258,20 +324,32 @@ export async function listToolDocuments(
     .offset(offset)
     .execute();
 
-  const documents: ListedToolDocument[] = rows.map((row) => ({
-    id: row.id,
-    title: truncateToTokens(row.title, 100, charsPerToken).text,
-    createdAt:
-      row.createdAt instanceof Date
-        ? row.createdAt.toISOString()
-        : row.createdAt,
-    chunkCount: Number(row.chunkCount),
-    preview: formatPreview(
-      row.previewRaw,
-      previewChars,
-      Boolean(row.hasMoreContent),
-    ),
-  }));
+  const documents: ListedToolDocument<M>[] = rows.map((row) => {
+    const document: ListedToolDocument<M> = {
+      id: row.id,
+      title: truncateToTokens(row.title, 100, charsPerToken).text,
+      source: row.source ?? null,
+      createdAt:
+        row.createdAt instanceof Date
+          ? row.createdAt.toISOString()
+          : row.createdAt,
+      chunkCount: Number(row.chunkCount),
+      preview: formatPreview(
+        row.previewRaw,
+        previewChars,
+        Boolean(row.hasMoreContent),
+      ),
+    };
+
+    if (returnMeta) {
+      const meta = fromJson<M>(row.partialMetaData);
+      if (meta !== null) {
+        document.partial_meta_data = meta;
+      }
+    }
+
+    return document;
+  });
 
   return {
     documents,

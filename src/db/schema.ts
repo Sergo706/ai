@@ -78,6 +78,14 @@ export interface DocumentsTable {
   id: Generated<number>;
   /** Insert time. */
   created_at: TimestampCol;
+  /** The source of this document. */
+  source: string | null;
+  /** Optional meta data to attach to this document. */
+  partial_meta_data: JSONColumnType<
+    object | null,
+    string | null | undefined,
+    string | null
+  >;
   /** Owner, when the host scopes documents per user. */
   user_id: string | null;
   /** The full text that was scraped. */

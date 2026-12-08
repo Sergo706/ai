@@ -553,6 +553,7 @@ describe("vector search on pgvector", () => {
         {
           id: newer.id,
           title: "Newer Spec",
+          source: null,
           createdAt: "2025-02-01T10:00:00.000Z",
           chunkCount: 2,
           preview: `${"A".repeat(20)}...`,
@@ -575,6 +576,7 @@ describe("vector search on pgvector", () => {
         {
           id: older.id,
           title: "Older Spec",
+          source: null,
           createdAt: "2025-01-01T10:00:00.000Z",
           chunkCount: 0,
           preview: "First paragraph with whitespace.",

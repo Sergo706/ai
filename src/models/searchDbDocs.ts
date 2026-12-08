@@ -11,6 +11,13 @@ export const searchParams = z.object({
     .describe(
       "Natural-language search query describing the topic or question (max 500 characters).",
     ),
+  source: z
+    .string()
+    .max(64)
+    .optional()
+    .describe(
+      'Optional exact-match filter on where the document came from. Pass the source label recorded when the document was ingested (at most 64 characters), such as "uploaded" for user uploads or "scraped" for crawled pages. Matching is exact and case-insensitive, so an unrecognised value returns no results. Omit this field to search documents from every source. Use list_documents to discover available sources',
+    ),
   limit: z.coerce
     .number()
     .describe("Maximum number of matching chunks to return (integer 1–100)."),
@@ -44,7 +51,7 @@ export type SearchDbParams = z.infer<typeof searchParams>;
  * ```
  */
 export async function searchDbDocs(conf: SearchDbParams, userId?: string) {
-  const { query, limit, offset, similarity } = conf;
+  const { query, limit, offset, similarity, source } = conf;
   const embedding = await generateEmbedding(query, "query");
 
   const res = await fetchRelevantChunks(
@@ -53,6 +60,7 @@ export async function searchDbDocs(conf: SearchDbParams, userId?: string) {
     offset,
     similarity,
     userId,
+    source?.toLowerCase().trim(),
   );
   if (res.length === 0) {
     return {
