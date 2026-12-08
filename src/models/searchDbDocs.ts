@@ -43,7 +43,8 @@ export type SearchDbParams = z.infer<typeof searchParams>;
  * `embeddingConfig.queryPrefix` when configured), then returns the nearest
  * chunks.
  *
- * @param conf - Query text, page size, offset and minimum similarity.
+ * @param conf - Query text, optional `source` filter, page size, offset and
+ *   minimum similarity.
  * @returns The matching chunks, or `ok: false` with a reason when none matched.
  * @example
  * ```ts

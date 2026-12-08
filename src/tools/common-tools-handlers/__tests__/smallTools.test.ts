@@ -298,6 +298,42 @@ describe("searchDb tool", () => {
     });
   });
 
+  it("returns the chunk source and filters on an exact source", async () => {
+    const query = "shared question";
+    const vector = embeddingVector(query, DIMENSIONS);
+    await seedDocument(db, {
+      title: "uploaded doc",
+      hash: "uploaded-hash",
+      source: "uploaded",
+      chunks: [{ index: 0, text: "uploaded chunk", embedding: vector }],
+    });
+    await seedDocument(db, {
+      title: "scraped doc",
+      hash: "scraped-hash",
+      source: "scraped",
+      chunks: [{ index: 0, text: "scraped chunk", embedding: vector }],
+    });
+
+    const all = (await tools.searchDb()(
+      { query, limit: 10, offset: 0, similarity: 0.5 },
+      ctx,
+    )) as { results: { source: string | null; content: string }[] };
+
+    expect(all.results.map((row) => row.source).sort()).toEqual([
+      "scraped",
+      "uploaded",
+    ]);
+
+    const filtered = (await tools.searchDb()(
+      { query, limit: 10, offset: 0, similarity: 0.5, source: "scraped" },
+      ctx,
+    )) as { results: { source: string | null; content: string }[] };
+
+    expect(filtered.results).toHaveLength(1);
+    expect(filtered.results[0]?.content).toBe("scraped chunk");
+    expect(filtered.results[0]?.source).toBe("scraped");
+  });
+
   it("returns an empty result list rather than an error on a miss", async () => {
     const result = await tools.searchDb()(
       {

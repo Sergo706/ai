@@ -135,16 +135,19 @@ export function createLibMigrator(
 
         await db.schema
           .createIndex("runs_conversation_idx")
+          .ifNotExists()
           .on("runs")
           .columns(["conversation_id", "started_at"])
           .execute();
         await db.schema
           .createIndex("runs_status_idx")
+          .ifNotExists()
           .on("runs")
           .columns(["status", "started_at"])
           .execute();
         await db.schema
           .createIndex("runs_lease_idx")
+          .ifNotExists()
           .on("runs")
           .columns(["status", "claimed_at"])
           .execute();

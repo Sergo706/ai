@@ -16,11 +16,48 @@ The `Database` interface exports five tables covering RAG storage, chat threads,
 
 | Table             | Purpose                                                                        | Key columns                                                                                                                                                                                                         |
 | ----------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `documents`       | Ingested knowledge documents.                                                  | `id`, `user_id`, `title`, `raw_content`, `content_hash`, `created_at`                                                                                                                                               |
+| `documents`       | Ingested knowledge documents, with an optional origin label and JSON metadata.  | `id`, `user_id`, `title`, `source`, `partial_meta_data`, `raw_content`, `content_hash`, `created_at`                                                                                                                |
 | `document_chunks` | Token-bounded embedded chunks pointing to `documents.id`.                      | `id`, `document_id`, `chunk_index`, `chunk_text`, `embedding`, `created_at`                                                                                                                                         |
 | `conversations`   | Chat threads plus rolling compaction watermarks.                               | `id`, `user_id`, `title`, `compacted_summary`, `compacted_through_message_id`, `created_at`, `updated_at`                                                                                                           |
 | `messages`        | Individual `"user"` and `"assistant"` turns with optional traces & embeddings. | `id`, `conversation_id`, `role`, `content`, `trace`, `embedding`, `tools_used`, `created_at`                                                                                                                        |
 | `runs`            | Durable run state, SQL leases, checkpoints, and partial outputs.               | `id`, `kind`, `status`, `conversation_id`, `message_id`, `query`, `user_id`, `input`, `partial`, `checkpoint`, `stop_reason`, `error`, `owner`, `claimed_at`, `attempts`, `started_at`, `updated_at`, `finished_at` |
+
+### Storing document source and metadata
+
+Two nullable `documents` columns record where a document came from and any JSON you want to keep with it:
+
+- `source` is a `varchar(64)` label such as `"uploaded"` or `"scraped"`. Search filters compare against it exactly.
+- `partial_meta_data` is `jsonb` on PostgreSQL and `text` on SQLite. Insert it through `toJson()` and read it back with `fromJson()`, the same helpers every other JSON column uses.
+
+`saveUploadedScrappedFile()` and `savePreparedDocument()` write both columns for you. When you write your own query, pass them the same way:
+
+```ts [src/insert-document.ts]
+import { createHash } from "node:crypto";
+import { toJson } from "@riavzon/ai";
+import type { Kysely } from "kysely";
+import type { Database } from "@riavzon/ai";
+
+export async function storePricingDocument(
+  db: Kysely<Database>,
+  markdown: string,
+): Promise<void> {
+  await db
+    .insertInto("documents")
+    .values({
+      title: "Enterprise Pricing",
+      raw_content: markdown,
+      content_hash: createHash("sha256").update(markdown).digest("hex"),
+      user_id: "user_42",
+      source: "scraped",
+      partial_meta_data: toJson({ url: "https://docs.acme.com/pricing" }),
+    })
+    .execute();
+}
+```
+
+::note
+Both columns are nullable so documents ingested before they existed keep working. A `null` source means "not recorded", which is why searches that filter by `source` skip those rows.
+::
 
 ### Querying with your own typed `Kysely<Database>` instance
 
@@ -101,6 +138,8 @@ const oneHourAgoIso = timestamp(-60 * 60 * 1000);
 
 - **PostgreSQL**: Enables the `vector` extension, sizes vector columns from `embeddingConfig.dimensions`, and creates HNSW cosine indexes on `document_chunks.embedding` and `messages.embedding`.
 - **Both dialects**: Creates B-tree indexes on document chunks and run lookup columns (`conversation_id`, `status`, and lease timestamps).
+
+Every table and index is created with `IF NOT EXISTS`, so running the migrator twice against the same database leaves it unchanged. You can call `configuration()` again on every boot, or point several services at one database, without a duplicate-object failure.
 
 ::warning
 PostgreSQL vector column widths are set from `embeddingConfig.dimensions` during the initial migration. Configure the exact dimensions of your chosen embedding model before running `configuration()` against a fresh database.

@@ -33,6 +33,7 @@ export function searchDb(userId?: string): ToolHandler {
         chunkId: row.id,
         documentId: row.documentId,
         title: row.title,
+        source: row.chunk_source,
         content: row.chunkText,
         chunkIndex: row.chunkIndex,
         similarity: row.similarity,
