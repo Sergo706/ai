@@ -1,7 +1,7 @@
 {
   "name": "@riavzon/ai",
   "author": "Sergio contact@riavzon.com",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "license": "MIT",
   "description": "Zero-magic embeddable TypeScript agent runtime. Full control over your HTTP layer, database state, and raw OpenAI wire payloads. Scales from zero-config SQLite to multi-replica Postgres and Redis Streams with no external daemons and no hidden prompts.",
   "keywords": [
