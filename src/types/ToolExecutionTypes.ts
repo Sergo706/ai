@@ -156,7 +156,7 @@ export interface ToolStreamPolicy {
  * `chunk` and `reasoning` carry text, `tool_start`/`tool_end` bracket a call,
  * the `workflow_*` and `agent_progress` frames report long-task progress.
  */
-export type AgentEvent =
+export type BuiltInAgentEvent =
   | { type: "chunk"; text: string }
   | { type: "reasoning"; round: number; delta: string }
   | {
@@ -241,6 +241,16 @@ export type AgentEvent =
     }
   | { type: "error"; message: string };
 
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
+export interface AgentEventRegistry {}
+
+export type CustomAgentEvent =
+  AgentEventRegistry[keyof AgentEventRegistry];
+
+// `CustomAgentEvent` is `never` until a host app augments the registry, so the
+// union looks redundant here even though it carries that app's frames.
+// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents  
+export type AgentEvent = BuiltInAgentEvent | CustomAgentEvent;
 /** Writes one `AgentEvent` to a stream. */
 export type AgentEventEmitter = (event: AgentEvent) => void;
 
