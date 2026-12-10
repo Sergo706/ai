@@ -588,6 +588,58 @@ describe("vector search on pgvector", () => {
       hasMore: false,
     });
   });
+
+  it("lists shared scraped documents across owners on postgres", async () => {
+    const { db, models } = harness;
+
+    await db
+      .insertInto("documents")
+      .values([
+        {
+          title: "Alice crawl",
+          raw_content: "alice",
+          content_hash: "hash-pg-shared-1",
+          user_id: "u-1",
+          source: "scraped",
+        },
+        {
+          title: "Bob crawl",
+          raw_content: "bob",
+          content_hash: "hash-pg-shared-2",
+          user_id: "u-2",
+          source: "scraped",
+        },
+        {
+          title: "Alice upload",
+          raw_content: "private",
+          content_hash: "hash-pg-shared-3",
+          user_id: "u-1",
+          source: "uploaded",
+        },
+      ])
+      .execute();
+
+    const shared = await models.listToolDocuments(
+      undefined,
+      {},
+      { source: " SCRAPED " },
+    );
+
+    expect(shared.total).toBe(2);
+    expect(shared.documents.map((doc) => doc.title).sort()).toEqual([
+      "Alice crawl",
+      "Bob crawl",
+    ]);
+
+    const mine = await models.listToolDocuments(
+      "u-1",
+      {},
+      { source: "scraped" },
+    );
+
+    expect(mine.total).toBe(1);
+    expect(mine.documents.map((doc) => doc.title)).toEqual(["Alice crawl"]);
+  });
 });
 
 describe("semantic cache on postgres", () => {

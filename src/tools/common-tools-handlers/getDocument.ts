@@ -36,19 +36,24 @@ export interface GetDocumentOptions {
    * @default false
    */
   returnDocumentMeta?: boolean;
+  /** Restrict to this source, e.g. `"scraped"`. Omit for every source. */
+  source?: string;
 }
 
 /**
  * Read one indexed document, in chunks, for the model.
  *
- * Scoped to `userId`, so a call can never read another user's document.
+ * Filters compose with AND. Pass `userId` to read one owner's document, set
+ * `options.source` to read one source, or pass both to intersect them. Omit
+ * both to read any document.
  *
- * @param userId - Owner whose documents may be read.
- * @param options - Token and chunk limits.
+ * @param userId - Owner to filter by. Omit to read across owners; pair it with
+ *   `options.source` to keep an unscoped read bounded.
+ * @param options - Token and chunk limits, plus an optional `source` filter.
  * @returns A handler that takes the document id and a chunk range.
  */
 export function getDocument(
-  userId: string,
+  userId: string | undefined,
   options: GetDocumentOptions = {},
 ): ToolHandler {
   const {
@@ -92,6 +97,7 @@ export function getDocument(
         chunkTokenCap,
         maxChunksPerRead,
         returnDocumentMeta,
+        options.source,
       );
 
       if (!res)

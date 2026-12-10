@@ -483,6 +483,55 @@ describe("listDocuments tool", () => {
     });
   });
 
+  it("lists shared scraped documents across owners when no user id is given", async () => {
+    const aliceCrawl = await seedDocument(db, {
+      userId: "u-1",
+      source: "scraped",
+      title: "Alice crawl",
+    });
+    const bobCrawl = await seedDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+      title: "Bob crawl",
+    });
+    await seedDocument(db, {
+      userId: "u-1",
+      source: "uploaded",
+      title: "Alice upload",
+    });
+
+    const page = (await tools.listDocuments(undefined, {
+      source: "scraped",
+    })({}, ctx)) as {
+      documents: { id: number; source: string | null }[];
+      total: number;
+    };
+
+    expect(page.total).toBe(2);
+    expect(page.documents.map((doc) => doc.id).sort((a, b) => a - b)).toEqual(
+      [aliceCrawl, bobCrawl].sort((a, b) => a - b),
+    );
+    expect(page.documents.every((doc) => doc.source === "scraped")).toBe(true);
+  });
+
+  it("keeps an owner filter when one is given alongside a source", async () => {
+    const mine = await seedDocument(db, {
+      userId: "u-1",
+      source: "scraped",
+    });
+    await seedDocument(db, { userId: "u-2", source: "scraped" });
+
+    const page = (await tools.listDocuments("u-1", {
+      source: "scraped",
+    })({}, ctx)) as {
+      documents: { id: number }[];
+      total: number;
+    };
+
+    expect(page.total).toBe(1);
+    expect(page.documents.map((doc) => doc.id)).toEqual([mine]);
+  });
+
   it("always returns each document's source and omits metadata unless asked", async () => {
     const withSourceId = await seedDocument(db, {
       title: "Crawled page",
@@ -684,6 +733,63 @@ describe("getDocument tool", () => {
 
     expect(
       toolErrorOf(await tools.getDocument("u-1")({ documentId }, ctx)),
+    ).toEqual({
+      code: "NOT_FOUND",
+      message: "Document not found or access denied.",
+    });
+  });
+
+  it("reads another owner's scraped document when no user id is given", async () => {
+    const documentId = await seedDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+      rawContent: "public crawl",
+    });
+
+    const result = await tools.getDocument(undefined, { source: "scraped" })(
+      { documentId },
+      ctx,
+    );
+
+    expect(result).toMatchObject({
+      id: documentId,
+      content: "public crawl",
+      source: "scraped",
+    });
+  });
+
+  it("refuses an uploaded document through an unscoped scrape read", async () => {
+    const documentId = await seedDocument(db, {
+      userId: "u-2",
+      source: "uploaded",
+    });
+
+    expect(
+      toolErrorOf(
+        await tools.getDocument(undefined, { source: "scraped" })(
+          { documentId },
+          ctx,
+        ),
+      ),
+    ).toEqual({
+      code: "NOT_FOUND",
+      message: "Document not found or access denied.",
+    });
+  });
+
+  it("still enforces the owner when a user id is given", async () => {
+    const documentId = await seedDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+    });
+
+    expect(
+      toolErrorOf(
+        await tools.getDocument("u-1", { source: "scraped" })(
+          { documentId },
+          ctx,
+        ),
+      ),
     ).toEqual({
       code: "NOT_FOUND",
       message: "Document not found or access denied.",

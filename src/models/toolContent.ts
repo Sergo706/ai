@@ -24,19 +24,27 @@ function truncateToTokens(
 /**
  * Read one stored document for the model, truncated to a token budget.
  *
- * @param userId - Owner, checked before returning anything.
+ * Filters compose with AND. Pass `userId` to read one owner's document, set
+ * `source` to read one source, or pass both to intersect them. Omit both to
+ * read any document.
+ *
+ * @param userId - Owner to filter by. Omit to read across owners; pass
+ *   `source` as well to keep an unscoped read bounded.
  * @param args - Which document to read.
  * @param CHARS_PER_TOKEN - Fallback characters-per-token estimate.
  * @default CHARS_PER_TOKEN 4
  * @param MAX_DOC_TOKENS - Whole-document ceiling; anything past it is dropped.
- * @param MAX_CHUNKS - Maximum chunks to read.
+ * @param CHUNK_TOKEN_CAP - Per-chunk ceiling applied before returning text.
+ * @param MAX_CHUNKS_PER_READ - Maximum chunks returned in one slice read.
  * @param returnDocumentMeta - When `true`, include the document's
  *   `partial_meta_data` if it has any. @default false
+ * @param source - Document source to filter by, e.g. `"scraped"`. Matching is
+ *   case-insensitive. Omit to include every source.
  * @returns The document text, its `source`, whether it was truncated, and row
  *   metadata.
  */
 export async function readToolDocument<M = unknown>(
-  userId: string,
+  userId: string | undefined,
   args: z.infer<typeof documentParams>,
   CHARS_PER_TOKEN = 4,
   /** Whole-document ceiling, in tokens. */
@@ -46,12 +54,14 @@ export async function readToolDocument<M = unknown>(
   /** Chunks returned by one read. The tool schema allows at most 10. */
   MAX_CHUNKS_PER_READ = 10,
   returnDocumentMeta = false,
+  source?: string,
 ) {
   const MAX_INLINE_CHARS = MAX_DOC_TOKENS * CHARS_PER_TOKEN * 2;
   const { documentId, chunkStart, chunkEnd } = args;
   const isChunkedRequest = chunkStart !== undefined;
+  const normalizedSource = source?.toLowerCase().trim() ?? undefined;
 
-  const document = await getDb()
+  let documentQuery = getDb()
     .selectFrom("documents as d")
     .leftJoin("document_chunks as c", "c.document_id", "d.id")
     .select([
@@ -78,8 +88,16 @@ export async function readToolDocument<M = unknown>(
       >`length(d.raw_content) > ${sql.lit(MAX_INLINE_CHARS)}`.as("isLargeFile"),
     )
     .select(sql<number>`count(c.id)`.as("chunkCount"))
-    .where("d.id", "=", documentId)
-    .where("d.user_id", "=", userId)
+    .where("d.id", "=", documentId);
+
+  if (userId !== undefined) {
+    documentQuery = documentQuery.where("d.user_id", "=", userId);
+  }
+  if (normalizedSource !== undefined) {
+    documentQuery = documentQuery.where("d.source", "=", normalizedSource);
+  }
+
+  const document = await documentQuery
     .groupBy(
       returnDocumentMeta
         ? [
@@ -128,12 +146,19 @@ export async function readToolDocument<M = unknown>(
     throw new Error("chunkEnd is required when chunkStart is supplied");
   }
 
-  const rawChunks = await getDb()
+  let chunkQuery = getDb()
     .selectFrom("document_chunks as c")
     .innerJoin("documents as d", "d.id", "c.document_id")
     .select(["c.chunk_index as index", "c.chunk_text as content"])
-    .where("c.document_id", "=", documentId)
-    .where("d.user_id", "=", userId)
+    .where("c.document_id", "=", documentId);
+
+  if (userId !== undefined) {
+    chunkQuery = chunkQuery.where("d.user_id", "=", userId);
+  }
+  if (normalizedSource !== undefined) {
+    chunkQuery = chunkQuery.where("d.source", "=", normalizedSource);
+  }
+  const rawChunks = await chunkQuery
     .where("c.chunk_index", ">=", chunkStart)
     .where("c.chunk_index", "<=", chunkEnd)
     .orderBy("c.chunk_index", "asc")
@@ -215,6 +240,8 @@ export interface ListToolDocumentsOptions {
    * @default false
    */
   returnMeta?: boolean;
+  /** Restrict to this source, e.g. `"scraped"`. Omit for every source. */
+  source?: string;
 }
 
 function formatPreview(
@@ -236,16 +263,21 @@ function formatPreview(
 }
 
 /**
- * List stored documents owned by `userId`, newest first, with lightweight
- * metadata and a bounded text preview.
+ * List stored documents, newest first, with lightweight metadata and a bounded
+ * text preview.
  *
- * @param userId - Owner whose documents are listed.
+ * Filters compose with AND. Pass `userId` to list one owner's documents, set
+ * `options.source` to list one source, or pass both to intersect them. Omit
+ * both to list every document.
+ *
+ * @param userId - Owner to filter by. Omit to list across owners; pass
+ *   `options.source` as well to keep an unscoped listing bounded.
  * @param args - Optional pagination (`limit` and `offset`).
- * @param options - Page size and preview ceilings.
- * @returns Paginated document metadata scoped strictly to `userId`.
+ * @param options - Page size, preview ceilings and an optional `source` filter.
+ * @returns Paginated document metadata matching the filters.
  */
 export async function listToolDocuments<M = unknown>(
-  userId: string,
+  userId: string | undefined,
   args: z.infer<typeof listDocumentsParams> = {},
   options: ListToolDocumentsOptions = {},
 ): Promise<ListToolDocumentsResult<M>> {
@@ -260,12 +292,18 @@ export async function listToolDocuments<M = unknown>(
   const previewChars = Math.max(0, options.previewChars ?? 200);
   const charsPerToken = options.charsPerToken ?? 4;
   const returnMeta = options.returnMeta ?? false;
+  const source = options.source?.toLowerCase().trim() ?? undefined;
 
-  const countRow = await getDb()
+  let countQuery = getDb()
     .selectFrom("documents")
-    .select(sql<number | string>`count(*)`.as("total"))
-    .where("user_id", "=", userId)
-    .executeTakeFirst();
+    .select(sql<number | string>`count(*)`.as("total"));
+
+  if (userId !== undefined)
+    countQuery = countQuery.where("user_id", "=", userId);
+  if (source !== undefined)
+    countQuery = countQuery.where("source", "=", source);
+
+  const countRow = await countQuery.executeTakeFirst();
 
   // Postgres returns bigint `count(*)` as a string, SQLite as a number.
   const total = Number(countRow?.total ?? 0);
@@ -280,8 +318,7 @@ export async function listToolDocuments<M = unknown>(
   }
 
   const previewFetchChars = previewChars > 0 ? previewChars * 2 : 0;
-
-  const rows = await getDb()
+  let rowsQuery = getDb()
     .selectFrom("documents as d")
     .select([
       "d.id as id",
@@ -316,8 +353,14 @@ export async function listToolDocuments<M = unknown>(
       >`(select count(*) from document_chunks c where c.document_id = d.id)`.as(
         "chunkCount",
       ),
-    )
-    .where("d.user_id", "=", userId)
+    );
+
+  if (userId !== undefined)
+    rowsQuery = rowsQuery.where("d.user_id", "=", userId);
+  if (source !== undefined)
+    rowsQuery = rowsQuery.where("d.source", "=", source);
+
+  const rows = await rowsQuery
     .orderBy("d.created_at", "desc")
     .orderBy("d.id", "desc")
     .limit(limit)

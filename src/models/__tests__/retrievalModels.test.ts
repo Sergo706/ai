@@ -25,7 +25,7 @@ import {
   saveUploadedScrappedFile,
 } from "../saveUploadedScrapedFile.js";
 import { searchDbDocs, searchParams } from "../searchDbDocs.js";
-import { readToolDocument } from "../toolContent.js";
+import { listToolDocuments, readToolDocument } from "../toolContent.js";
 
 /**
  * Retrieval models: vector search, document reading and ingestion.
@@ -44,6 +44,7 @@ const DIMENSIONS = 8;
 const models = {
   fetchRelevantChunks,
   searchDbDocs,
+  listToolDocuments,
   readToolDocument,
   savePreparedDocument,
   saveUploadedScrappedFile,
@@ -473,6 +474,23 @@ describe("searchDbDocs", () => {
 });
 
 describe("readToolDocument", () => {
+  function readScoped(
+    userId: string | undefined,
+    documentId: number,
+    source?: string,
+  ) {
+    return models.readToolDocument(
+      userId,
+      { documentId },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      source,
+    );
+  }
+
   it("returns the whole document when no chunk range is asked for", async () => {
     const documentId = await insertDocument(db, {
       title: "a title",
@@ -703,6 +721,147 @@ describe("readToolDocument", () => {
     const result = await models.readToolDocument("u-1", { documentId });
 
     expect((result as { title: string }).title).toHaveLength(400);
+  });
+
+  it("reads a document across owners when no user id is given", async () => {
+    const documentId = await insertDocument(db, {
+      userId: "u-2",
+      rawContent: "shared material",
+    });
+
+    const result = await readScoped(undefined, documentId);
+
+    expect(result).toMatchObject({
+      id: documentId,
+      content: "shared material",
+    });
+  });
+
+  it("restricts an unscoped read to the requested source", async () => {
+    const scrapedId = await insertDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+      rawContent: "crawled page",
+    });
+    const uploadedId = await insertDocument(db, {
+      userId: "u-2",
+      source: "uploaded",
+      rawContent: "private upload",
+    });
+
+    const scraped = await readScoped(undefined, scrapedId, "scraped");
+    const uploaded = await readScoped(undefined, uploadedId, "scraped");
+
+    expect(scraped).toMatchObject({
+      id: scrapedId,
+      content: "crawled page",
+      source: "scraped",
+    });
+    expect(uploaded).toBeNull();
+  });
+
+  it("combines the owner and source filters", async () => {
+    const mineId = await insertDocument(db, {
+      userId: "u-1",
+      source: "scraped",
+      rawContent: "mine",
+    });
+    const theirsId = await insertDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+      rawContent: "theirs",
+    });
+
+    expect(await readScoped("u-1", mineId, "scraped")).toMatchObject({
+      id: mineId,
+      content: "mine",
+    });
+    expect(await readScoped("u-1", theirsId, "scraped")).toBeNull();
+  });
+
+  it("matches the source filter case-insensitively", async () => {
+    const documentId = await insertDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+    });
+
+    expect(await readScoped(undefined, documentId, "  SCRAPED ")).toMatchObject(
+      {
+        id: documentId,
+        source: "scraped",
+      },
+    );
+  });
+});
+
+describe("listToolDocuments", () => {
+  it("lists every owner's documents when no user id is given", async () => {
+    const alice = await insertDocument(db, { title: "Alice", userId: "u-1" });
+    const bob = await insertDocument(db, { title: "Bob", userId: "u-2" });
+
+    const page = await models.listToolDocuments(undefined);
+
+    expect(page.total).toBe(2);
+    expect(page.documents.map((doc) => doc.id).sort((a, b) => a - b)).toEqual(
+      [alice, bob].sort((a, b) => a - b),
+    );
+  });
+
+  it("filters an unscoped listing to one source", async () => {
+    const aliceScraped = await insertDocument(db, {
+      userId: "u-1",
+      source: "scraped",
+    });
+    const bobScraped = await insertDocument(db, {
+      userId: "u-2",
+      source: "scraped",
+    });
+    await insertDocument(db, { userId: "u-1", source: "uploaded" });
+
+    const page = await models.listToolDocuments(
+      undefined,
+      {},
+      { source: "scraped" },
+    );
+
+    expect(page.total).toBe(2);
+    expect(page.documents.map((doc) => doc.id).sort((a, b) => a - b)).toEqual(
+      [aliceScraped, bobScraped].sort((a, b) => a - b),
+    );
+    expect(page.documents.map((doc) => doc.source)).toEqual([
+      "scraped",
+      "scraped",
+    ]);
+  });
+
+  it("combines the owner and source filters", async () => {
+    const mine = await insertDocument(db, { userId: "u-1", source: "scraped" });
+    await insertDocument(db, { userId: "u-1", source: "uploaded" });
+    await insertDocument(db, { userId: "u-2", source: "scraped" });
+
+    const page = await models.listToolDocuments(
+      "u-1",
+      {},
+      { source: "scraped" },
+    );
+
+    expect(page.total).toBe(1);
+    expect(page.documents.map((doc) => doc.id)).toEqual([mine]);
+  });
+
+  it("matches the source filter case-insensitively", async () => {
+    const documentId = await insertDocument(db, {
+      userId: "u-1",
+      source: "scraped",
+    });
+
+    const page = await models.listToolDocuments(
+      undefined,
+      {},
+      { source: " Scraped " },
+    );
+
+    expect(page.documents.map((doc) => doc.id)).toEqual([documentId]);
   });
 });
 

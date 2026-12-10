@@ -11,17 +11,19 @@ import { listDocumentsParams } from "./schemas";
 export type ListDocumentsOptions = ListToolDocumentsOptions;
 
 /**
- * List stored documents owned by `userId` with lightweight metadata and
- * bounded text previews.
+ * List stored documents with lightweight metadata and bounded text previews.
  *
- * Scoped to `userId`, so a call can never see another user's documents.
+ * Filters compose with AND. Pass `userId` to list one owner's documents, set
+ * `options.source` to list one source, or pass both to intersect them. Omit
+ * both to list every document.
  *
- * @param userId - Owner whose documents may be listed.
- * @param options - Page size and preview limits.
+ * @param userId - Owner to filter by. Omit to list across owners; pair it with
+ *   `options.source` to keep an unscoped listing bounded.
+ * @param options - Page size, preview limits and an optional `source` filter.
  * @returns A handler accepting optional `limit` and `offset` pagination args.
  */
 export function listDocuments(
-  userId: string,
+  userId: string | undefined,
   options: ListDocumentsOptions = {},
 ): ToolHandler {
   const log = getConfiguration().logger;

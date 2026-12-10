@@ -244,12 +244,11 @@ export type BuiltInAgentEvent =
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
 export interface AgentEventRegistry {}
 
-export type CustomAgentEvent =
-  AgentEventRegistry[keyof AgentEventRegistry];
+export type CustomAgentEvent = AgentEventRegistry[keyof AgentEventRegistry];
 
 // `CustomAgentEvent` is `never` until a host app augments the registry, so the
 // union looks redundant here even though it carries that app's frames.
-// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents  
+// eslint-disable-next-line @typescript-eslint/no-redundant-type-constituents
 export type AgentEvent = BuiltInAgentEvent | CustomAgentEvent;
 /** Writes one `AgentEvent` to a stream. */
 export type AgentEventEmitter = (event: AgentEvent) => void;
