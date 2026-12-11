@@ -40,8 +40,10 @@ export function startRuns(): () => void {
     const resumers = listRunResumers().map((r) =>
       r.name === undefined ? r.kind : `${r.kind}:${r.name}`,
     );
-    log.info({ instance: INSTANCE_ID, resumers }, "[runs] Recovery sweeper started");
-
+    log.info(
+      { instance: INSTANCE_ID, resumers },
+      "[runs] Recovery sweeper started",
+    );
 
     stop = startRunRecovery();
   })();
