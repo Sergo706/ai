@@ -1343,7 +1343,7 @@ describe("boot reconciliation", () => {
       "[runs] Marked abandoned runs as interrupted",
     );
     expect(libLog.info).toHaveBeenCalledWith(
-      { instance: a.models.lease.INSTANCE_ID, kinds: [] },
+      { instance: a.models.lease.INSTANCE_ID, resumers: [] },
       "[runs] Recovery sweeper started",
     );
   });

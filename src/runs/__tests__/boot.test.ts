@@ -73,7 +73,7 @@ describe("startRuns", () => {
 
     expect(libLog.warn).not.toHaveBeenCalled();
     expect(libLog.info).toHaveBeenCalledWith(
-      { instance: "boot-test:1:0", kinds: ["workflow", "chat"] },
+      { instance: "boot-test:1:0", resumers: ["workflow", "chat"] },
       "[runs] Recovery sweeper started",
     );
     expect(h.startRunRecovery).toHaveBeenCalledTimes(1);
