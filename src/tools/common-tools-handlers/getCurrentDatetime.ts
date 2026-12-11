@@ -4,7 +4,14 @@ import { toolError } from "../execution";
 import { getConfiguration } from "../../config/config";
 
 export const datetimeParams = z.strictObject({
-  timezone: z.string().min(1).max(100).optional(),
+  timezone: z
+    .string()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe(
+      "IANA timezone name used to format the result, e.g. 'Europe/Madrid'. Defaults to UTC.",
+    ),
 });
 
 /** Whether a string is an IANA timezone the runtime can format. */

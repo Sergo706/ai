@@ -1,17 +1,32 @@
 import z from "zod";
 
-const colorSchema = z.tuple([
-  z.number().min(0).max(1),
-  z.number().min(0).max(1),
-  z.number().min(0).max(1),
-]);
+const colorSchema = z
+  .tuple([
+    z.number().min(0).max(1),
+    z.number().min(0).max(1),
+    z.number().min(0).max(1),
+  ])
+  .describe("RGB color as three numbers from 0 to 1: [red, green, blue].");
 
 const pdfItemSchema = z.object({
-  type: z.enum(["text", "image", "rectangle", "svgPath"]),
-  x: z.number(),
-  y: z.number(),
-  text: z.string().optional(),
-  size: z.number().default(12),
+  type: z
+    .enum(["text", "image", "rectangle", "svgPath"])
+    .describe("Drawing operation to place on the page."),
+  x: z
+    .number()
+    .describe("Horizontal offset in points from the LEFT page edge."),
+  y: z
+    .number()
+    .describe(
+      "Vertical offset in points from the BOTTOM page edge (PDF coordinates). " +
+        "For a top-down layout use y = pageHeight - topOffset. " +
+        "For rectangles and images, y is the bottom edge and height extends upward.",
+    ),
+  text: z
+    .string()
+    .optional()
+    .describe("Text to draw. Required when type is 'text'."),
+  size: z.number().default(12).describe("Font size in points (default 12)."),
   font: z
     .enum([
       "DejaVu",
@@ -21,23 +36,69 @@ const pdfItemSchema = z.object({
       "Courier",
       "HelveticaBold",
     ])
-    .default("DejaVu"),
-  imageBase64: z.string().optional(),
-  imageType: z.enum(["png", "jpg"]).optional(),
-  width: z.number().optional(),
-  height: z.number().optional(),
-  path: z.string().optional(),
-  scale: z.number().optional(),
+    .default("DejaVu")
+    .describe(
+      "Font family. DejaVu and DejaVuBold cover non-Latin glyphs; the standard PDF fonts do not (default DejaVu).",
+    ),
+  imageBase64: z
+    .string()
+    .optional()
+    .describe("Base64-encoded image bytes. Required when type is 'image'."),
+  imageType: z
+    .enum(["png", "jpg"])
+    .optional()
+    .describe("Image encoding; must match the bytes in imageBase64."),
+  width: z
+    .number()
+    .optional()
+    .describe(
+      "Width in points for images and rectangles; ignored for text and svgPath.",
+    ),
+  height: z
+    .number()
+    .optional()
+    .describe(
+      "Height in points for images and rectangles; ignored for text and svgPath.",
+    ),
+  path: z
+    .string()
+    .optional()
+    .describe(
+      "SVG path data (the 'd' attribute). Required when type is 'svgPath'.",
+    ),
+  scale: z
+    .number()
+    .optional()
+    .describe("Scale factor applied to the SVG path (default 1)."),
   colorRgb: colorSchema.optional(),
   borderColorRgb: colorSchema.optional(),
-  borderWidth: z.number().optional(),
+  borderWidth: z
+    .number()
+    .optional()
+    .describe("Border width in points for rectangles."),
 });
 
 const pageSchema = z.object({
-  action: z.enum(["add", "modify"]).default("add"),
-  pageIndex: z.number().optional(),
-  dimensions: z.tuple([z.number(), z.number()]).optional(),
-  items: z.array(pdfItemSchema).default([]),
+  action: z
+    .enum(["add", "modify"])
+    .default("add")
+    .describe("Add a new page or modify an existing one (default 'add')."),
+  pageIndex: z
+    .number()
+    .optional()
+    .describe(
+      "Zero-based page index to modify. Required when action is 'modify'; ignored for 'add'.",
+    ),
+  dimensions: z
+    .tuple([z.number(), z.number()])
+    .optional()
+    .describe(
+      "Page size in points as [width, height]. Defaults to A4 [595.28, 841.89]; used only by 'add'.",
+    ),
+  items: z
+    .array(pdfItemSchema)
+    .default([])
+    .describe("Drawing operations applied in array order."),
 });
 
 /** Arguments accepted by the `pdf_creator` tool. */
@@ -54,20 +115,38 @@ export const pdfCreatorParams = z.object({
   pages: z.array(pageSchema).describe("Pages to add or modify in the PDF"),
   metadata: z
     .object({
-      title: z.string().optional(),
-      author: z.string().optional(),
-      subject: z.string().optional(),
-      creator: z.string().optional(),
-      keywords: z.array(z.string()).optional(),
+      title: z.string().optional().describe("Document title."),
+      author: z.string().optional().describe("Author name."),
+      subject: z.string().optional().describe("Subject or short description."),
+      creator: z
+        .string()
+        .optional()
+        .describe("Application that created the document."),
+      keywords: z
+        .array(z.string())
+        .optional()
+        .describe("Search keywords embedded in the PDF."),
     })
-    .optional(),
+    .optional()
+    .describe("Document metadata written into the PDF."),
 });
 
 /** Arguments accepted by the `currencies_convertor` tool. */
 export const currencyParams = z.object({
-  amount: z.number().positive(),
-  from: z.string().length(3).toUpperCase(),
-  to: z.string().length(3).toUpperCase(),
+  amount: z
+    .number()
+    .positive()
+    .describe("Amount to convert; must be greater than zero."),
+  from: z
+    .string()
+    .length(3)
+    .toUpperCase()
+    .describe("Three-letter ISO currency code to convert from, e.g. USD."),
+  to: z
+    .string()
+    .length(3)
+    .toUpperCase()
+    .describe("Three-letter ISO currency code to convert to, e.g. EUR."),
 });
 
 /**
@@ -116,24 +195,49 @@ export const listDocumentsParams = z.object({
 const styleSchema = z.object({
   font: z
     .object({
-      bold: z.boolean().optional(),
-      size: z.number().optional(),
-      color: z.object({ argb: z.string() }).optional(),
+      bold: z.boolean().optional().describe("Render the text bold."),
+      size: z.number().optional().describe("Font size in points."),
+      color: z
+        .object({
+          argb: z.string().describe("ARGB hex color, e.g. 'FFFFFFFF'."),
+        })
+        .optional()
+        .describe("Font color."),
     })
-    .optional(),
+    .optional()
+    .describe("Font styling for the affected cells."),
   fill: z
     .object({
-      type: z.literal("pattern").optional(),
-      pattern: z.literal("solid").optional(),
-      fgColor: z.object({ argb: z.string() }).optional(),
+      type: z
+        .literal("pattern")
+        .optional()
+        .describe("Fill type; only 'pattern' is supported."),
+      pattern: z
+        .literal("solid")
+        .optional()
+        .describe("Pattern style; only 'solid' is supported."),
+      fgColor: z
+        .object({
+          argb: z.string().describe("ARGB hex color, e.g. 'FF4F81BD'."),
+        })
+        .optional()
+        .describe("Fill color."),
     })
-    .optional(),
+    .optional()
+    .describe("Cell background fill (XLSX only)."),
   alignment: z
     .object({
-      vertical: z.enum(["top", "middle", "bottom"]).optional(),
-      horizontal: z.enum(["left", "center", "right"]).optional(),
+      vertical: z
+        .enum(["top", "middle", "bottom"])
+        .optional()
+        .describe("Vertical alignment."),
+      horizontal: z
+        .enum(["left", "center", "right"])
+        .optional()
+        .describe("Horizontal alignment."),
     })
-    .optional(),
+    .optional()
+    .describe("Cell text alignment (XLSX only)."),
 });
 
 /** Arguments accepted by the `create_styled_spreadsheet` tool. */
@@ -166,9 +270,20 @@ export const spreadsheetCreatorParams = z.object({
       columns: z
         .array(
           z.object({
-            header: z.string().optional(),
-            key: z.string().optional(),
-            width: z.number().optional(),
+            header: z
+              .string()
+              .optional()
+              .describe("Header text; defaults to the key uppercased."),
+            key: z
+              .string()
+              .optional()
+              .describe("Property name to read from each data row."),
+            width: z
+              .number()
+              .optional()
+              .describe(
+                "Column width in Excel character units (default: defaultColumnWidth).",
+              ),
           }),
         )
         .optional()
