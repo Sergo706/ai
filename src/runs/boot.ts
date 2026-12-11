@@ -37,11 +37,11 @@ export function startRuns(): () => void {
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
     if (stopped) return;
 
-    const kinds = listRunResumers().map((r) => r.kind);
-    log.info(
-      { instance: INSTANCE_ID, kinds },
-      "[runs] Recovery sweeper started",
+    const resumers = listRunResumers().map((r) =>
+      r.name === undefined ? r.kind : `${r.kind}:${r.name}`,
     );
+    log.info({ instance: INSTANCE_ID, resumers }, "[runs] Recovery sweeper started");
+
 
     stop = startRunRecovery();
   })();
