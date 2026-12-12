@@ -53,7 +53,10 @@ export type ThinkingEffort = "low" | "medium" | "high" | "max";
 /**
  * Body fields the loop forwards untouched.
  *
- * Everything else about the request body is owned by the loop.
+ * The OpenAI fields are typed for editor help. The record half accepts
+ * provider-specific fields the OpenAI SDK does not know about, such as
+ * `thinking: { type: "enabled" }`; the loop spreads them into the request
+ * body as-is.
  */
 export type ModelBodyOptions = Pick<
   ChatCompletionCreateParamsBase,
@@ -66,7 +69,8 @@ export type ModelBodyOptions = Pick<
   | "parallel_tool_calls"
   | "verbosity"
   | "service_tier"
->;
+> &
+  Record<string, unknown>;
 
 /** What a tool handler is given for one invocation. */
 export interface ToolExecutionContext {

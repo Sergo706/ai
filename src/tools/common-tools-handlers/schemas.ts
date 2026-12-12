@@ -10,8 +10,10 @@ const colorSchema = z
 
 const pdfItemSchema = z.object({
   type: z
-    .enum(["text", "image", "rectangle", "svgPath"])
-    .describe("Drawing operation to place on the page."),
+    .enum(["text", "image", "rectangle", "svgPath", "table"])
+    .describe(
+      "Drawing operation to place on the page. Use 'table' for rows of aligned, automatically wrapped cells.",
+    ),
   x: z
     .number()
     .describe("Horizontal offset in points from the LEFT page edge."),
@@ -20,21 +22,41 @@ const pdfItemSchema = z.object({
     .describe(
       "Vertical offset in points from the BOTTOM page edge (PDF coordinates). " +
         "For a top-down layout use y = pageHeight - topOffset. " +
-        "For rectangles and images, y is the bottom edge and height extends upward.",
+        "For rectangles and images, y is the bottom edge and height extends upward. " +
+        "For tables, y is the baseline of the first row and rows flow downward.",
     ),
   text: z
     .string()
     .optional()
     .describe("Text to draw. Required when type is 'text'."),
-  size: z.number().default(12).describe("Font size in points (default 12)."),
+  size: z
+    .number()
+    .optional()
+    .describe("Font size in points. Defaults to 12 for text and 9 for tables."),
+  maxWidth: z
+    .number()
+    .positive()
+    .optional()
+    .describe(
+      "Maximum line width in points for text. The text is wrapped with the embedded font metrics; each wrapped line is drawn `lineHeight` points below the previous one (default 1.2 x size). Ignored for other item types. Leave vertical space for any extra lines.",
+    ),
+  lineHeight: z
+    .number()
+    .positive()
+    .optional()
+    .describe(
+      "Baseline distance in points between wrapped lines of text or table cells (default 1.2 x size).",
+    ),
   font: z
     .enum([
       "DejaVu",
       "DejaVuBold",
       "Helvetica",
-      "TimesRoman",
-      "Courier",
       "HelveticaBold",
+      "TimesRoman",
+      "TimesRomanBold",
+      "Courier",
+      "CourierBold",
     ])
     .default("DejaVu")
     .describe(
@@ -76,6 +98,42 @@ const pdfItemSchema = z.object({
     .number()
     .optional()
     .describe("Border width in points for rectangles."),
+  columns: z
+    .array(
+      z.object({
+        width: z.number().positive().describe("Column width in points."),
+        align: z
+          .enum(["left", "center", "right"])
+          .optional()
+          .describe("Horizontal alignment of cell text (default 'left')."),
+      }),
+    )
+    .min(1)
+    .optional()
+    .describe("Table columns. Required when type is 'table'."),
+  rows: z
+    .array(z.array(z.string()))
+    .min(1)
+    .optional()
+    .describe(
+      "Table rows; each row is an array of cell strings. Missing cells are blank. Required when type is 'table'.",
+    ),
+  columnGap: z
+    .number()
+    .min(0)
+    .optional()
+    .describe("Horizontal gap between table columns in points (default 0)."),
+  rowGap: z
+    .number()
+    .min(0)
+    .optional()
+    .describe("Vertical gap between table rows in points (default 4)."),
+  headerRow: z
+    .boolean()
+    .optional()
+    .describe(
+      "Draw the first table row in the bold counterpart of the selected font (default false). Every supported family has a bold face.",
+    ),
 });
 
 const pageSchema = z.object({
@@ -265,6 +323,7 @@ export const spreadsheetCreatorParams = z.object({
         .describe("Output format (default: 'xlsx')"),
       defaultColumnWidth: z
         .number()
+        .positive()
         .optional()
         .describe("Default width for columns (default: 25)"),
       columns: z
@@ -280,6 +339,7 @@ export const spreadsheetCreatorParams = z.object({
               .describe("Property name to read from each data row."),
             width: z
               .number()
+              .positive()
               .optional()
               .describe(
                 "Column width in Excel character units (default: defaultColumnWidth).",

@@ -135,7 +135,7 @@ const COMMON_TOOLS: readonly ChatCompletionTool[] = [
     function: {
       name: "pdf_creator",
       description:
-        "Create a new PDF document or modify an existing one with extensive styling and customization. Supports adding pages, drawing text, rectangles, and SVG paths.",
+        "Create a new PDF document or modify an existing one with extensive styling and customization. Supports adding pages, drawing text, rectangles, and SVG paths, plus multi-column tables whose cells wrap automatically. The result includes a `warnings` array when measured text boxes overlap; if it is non-empty, adjust the positions or widths and create the document again before sharing it.",
       parameters: z.toJSONSchema(pdfCreatorParams, { io: "input" }),
     },
   },

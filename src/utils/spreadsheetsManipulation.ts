@@ -160,18 +160,35 @@ export async function generateStyledSpreadsheet<
   const workbook: Workbook = new exceljs.Workbook();
   const worksheet: Worksheet = workbook.addWorksheet(sheetName);
 
-  if (options.columns && options.columns.length > 0) {
-    worksheet.columns = options.columns;
-  } else if (data.length > 0) {
-    worksheet.columns = Object.keys(data[0]).map((key) => ({
-      header: key.toUpperCase(),
-      key: key,
-      width: defaultColumnWidth,
-    }));
-  }
+  // Report tables routinely exceed one portrait page, which spills trailing
+  // columns onto a second printed page. Scale to a single landscape page
+  // instead; rows may still paginate as needed.
+  worksheet.pageSetup = {
+    orientation: "landscape",
+    fitToPage: true,
+    fitToWidth: 1,
+    fitToHeight: 0,
+  };
 
-  if (data.length > 0) {
-    worksheet.addRows(data);
+  const columnDefinitions =
+    options.columns && options.columns.length > 0
+      ? options.columns.map((column) => ({
+          ...column,
+          header: column.header ?? column.key?.toUpperCase(),
+          width: column.width ?? defaultColumnWidth,
+        }))
+      : data.length > 0
+        ? Object.keys(data[0]).map((key) => ({
+            header: key.toUpperCase(),
+            key: key,
+            width: defaultColumnWidth,
+          }))
+        : undefined;
+
+  if (columnDefinitions) worksheet.columns = columnDefinitions;
+  if (data.length > 0) worksheet.addRows(data);
+
+  if (columnDefinitions) {
     const headerRow = worksheet.getRow(1);
     headerRow.font = headerStyle?.font ?? {
       bold: true,
@@ -189,7 +206,9 @@ export async function generateStyledSpreadsheet<
       horizontal: "center",
     };
     if (headerStyle?.border) headerRow.border = headerStyle.border;
+  }
 
+  if (data.length > 0) {
     const defaultBorder: Partial<Style>["border"] = {
       top: { style: "thin" },
       left: { style: "thin" },

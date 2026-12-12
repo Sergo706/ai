@@ -149,6 +149,18 @@ describe("turnModel", () => {
     // cannot change them.
     expect(result.request).toBe(request);
   });
+
+  it("carries provider-specific body fields through the merge", async () => {
+    const result = utils.turnModel(
+      { model: "base", body: { thinking: { type: "enabled" } } },
+      { model: "turn", body: { top_p: 0.5 } },
+    );
+
+    expect(result.body).toEqual({
+      thinking: { type: "enabled" },
+      top_p: 0.5,
+    });
+  });
 });
 
 describe("withRequestOptions", () => {

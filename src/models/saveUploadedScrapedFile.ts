@@ -4,12 +4,11 @@ import { toJson, toVec } from "../db/utils";
 import { prepareScrape, type PrepareScrapeOptions } from "../rag/prepareScrape";
 import type { PreparedChunk, PreparedScrape } from "../types/PrepareScrape";
 import { generateHash } from "../utils/hash";
-import { readPdf } from "../utils/pdfManipulation";
+import { readPdf, type ReadPdfParams } from "../utils/pdfManipulation";
 import {
   readCsvToMarkdown,
   readXlsxToMarkdown,
 } from "../utils/spreadsheetsManipulation";
-import type { ReadPdfParams } from "../utils/types/PdfManipulation";
 
 /** What an upload run did. */
 export interface Results {

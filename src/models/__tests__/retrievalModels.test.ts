@@ -15,7 +15,7 @@ import {
   installEmbeddingFake,
   offlineClient,
 } from "~~/test/test-utils/streamLlm";
-import { createPdf } from "~/utils/pdfManipulation.js";
+import { createPdf } from "~/utils/pdfManipulation";
 import { generateStyledSpreadsheet } from "~/utils/spreadsheetsManipulation.js";
 import { fetchRelevantChunks } from "../getRelevantChunks.js";
 import { filterAdaptiveChunks } from "~/rag/filterAdaptiveChunks.js";

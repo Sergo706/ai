@@ -135,7 +135,7 @@ Sampling temperature for tool-decision rounds. Default: `0.1`.
 
 #### `model.body` (`ModelBodyOptions`)
 
-Optional OpenAI chat completion body fields spread into every request made by the agent.
+Optional OpenAI chat completion body fields spread into every request made by the agent. Keys not listed below are forwarded untouched, so provider-specific fields such as `thinking` work without a type change.
 
 ::collapsible{name="ModelBodyOptions properties"}
 :::field-group

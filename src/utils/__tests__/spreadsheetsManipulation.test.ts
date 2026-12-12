@@ -139,6 +139,66 @@ describe("generateStyledSpreadsheet", () => {
     const sheet = workbook.worksheets[0];
     expect(sheet.getColumn(1).width).toBe(40);
   });
+
+  it("applies defaultColumnWidth to explicit columns that omit a width", async () => {
+    const result = await generateStyledSpreadsheet(ROWS, {
+      defaultColumnWidth: 40,
+      columns: [
+        { header: "Who", key: "name" },
+        { header: "Job", key: "role" },
+      ],
+    });
+    const workbook = new exceljs.Workbook();
+    await workbook.xlsx.load(result.buffer as never);
+    const sheet = workbook.worksheets[0];
+
+    expect(sheet.getColumn(1).width).toBe(40);
+    expect(sheet.getColumn(2).width).toBe(40);
+  });
+
+  it("defaults a missing column header to the key uppercased", async () => {
+    const result = await generateStyledSpreadsheet(ROWS, {
+      columns: [{ header: "Who", key: "name" }, { key: "role" }],
+    });
+    const workbook = new exceljs.Workbook();
+    await workbook.xlsx.load(result.buffer as never);
+    const sheet = workbook.worksheets[0];
+
+    expect(sheet.getRow(1).getCell(1).value).toBe("Who");
+    expect(sheet.getRow(1).getCell(2).value).toBe("ROLE");
+    expect(sheet.getRow(2).getCell(1).value).toBe("Ada");
+    expect(sheet.getRow(2).getCell(2).value).toBe("engineer");
+    expect(sheet.getRow(1).getCell(2).font).toMatchObject({ bold: true });
+    expect(sheet.getRow(2).getCell(1).font).not.toMatchObject({ bold: true });
+  });
+
+  it("styles the header row when columns are given but the data is empty", async () => {
+    const result = await generateStyledSpreadsheet([], {
+      columns: [{ header: "NAME", key: "name", width: 20 }],
+    });
+    const workbook = new exceljs.Workbook();
+    await workbook.xlsx.load(result.buffer as never);
+    const sheet = workbook.worksheets[0];
+
+    expect(sheet.getRow(1).getCell(1).value).toBe("NAME");
+    expect(sheet.getRow(1).getCell(1).font).toMatchObject({ bold: true });
+    expect(sheet.getRow(1).getCell(1).fill).toMatchObject({
+      type: "pattern",
+      fgColor: { argb: "FF4F81BD" },
+    });
+  });
+
+  it("fits the sheet to one landscape page so wide tables print whole", async () => {
+    const result = await generateStyledSpreadsheet(ROWS);
+    const workbook = new exceljs.Workbook();
+    await workbook.xlsx.load(result.buffer as never);
+    const sheet = workbook.worksheets[0];
+
+    expect(sheet.pageSetup.orientation).toBe("landscape");
+    expect(sheet.pageSetup.fitToPage).toBe(true);
+    expect(sheet.pageSetup.fitToWidth).toBe(1);
+    expect(sheet.pageSetup.fitToHeight).toBe(0);
+  });
 });
 
 describe("readXlsxToMarkdown", () => {

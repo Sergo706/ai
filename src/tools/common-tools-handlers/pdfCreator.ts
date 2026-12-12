@@ -4,6 +4,10 @@ import { toolError } from "../execution";
 import { pdfCreatorParams } from "./schemas";
 import { generateHash } from "../../utils/hash";
 import { createPdf } from "../../utils/pdfManipulation";
+import type {
+  CreatePdfResult,
+  PdfLayoutWarning,
+} from "../../utils/pdfManipulation/types";
 import { fileKey } from "../../utils/generatedFile";
 import { envInt } from "@riavzon/utils/server";
 
@@ -43,23 +47,29 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
             base64Data: string;
             filename: string;
             sizeBytes?: number;
+            warnings?: PdfLayoutWarning[];
           };
+          const warnings = existing.warnings ?? [];
 
           return {
             success: true,
-            message: "PDF created successfully.",
+            message:
+              warnings.length > 0
+                ? "PDF created, but some text boxes overlap. See warnings and fix the layout before sharing it."
+                : "PDF created successfully.",
             filename: existing.filename,
             downloadUrl: `${basePath}/${fileId}`,
             sizeBytes:
               existing.sizeBytes ??
               Buffer.byteLength(existing.base64Data, "base64"),
+            warnings,
           };
         } catch {
           log.warn({ cacheKey }, "Discarding corrupted PDF cache entry.");
         }
       }
 
-      const result = await createPdf(parse.data);
+      const result: CreatePdfResult = await createPdf(parse.data);
       const filename = result.filename ?? "document.pdf";
 
       await cacheSet(
@@ -69,16 +79,21 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
           mimeType: result.mimeType,
           filename: filename,
           sizeBytes: result.buffer.length,
+          warnings: result.warnings,
         }),
         AGENT_GENERATED_FILE_TTL * 1000,
       );
 
       return {
         success: true,
-        message: "PDF created successfully.",
+        message:
+          result.warnings.length > 0
+            ? "PDF created, but some text boxes overlap. See warnings and fix the layout before sharing it."
+            : "PDF created successfully.",
         filename,
         downloadUrl: `${basePath}/${fileId}`,
         sizeBytes: result.buffer.length,
+        warnings: result.warnings,
       };
     } catch (err) {
       log.error({ err }, "Failed to create PDF.");

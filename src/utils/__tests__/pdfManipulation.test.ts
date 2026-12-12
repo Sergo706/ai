@@ -2,7 +2,10 @@ import { describe, expect, it } from "vitest";
 import { deflateSync } from "node:zlib";
 import { PDFDocument } from "pdf-lib";
 
-import { createPdf, readPdf } from "~/utils/pdfManipulation.js";
+import * as pdfSurface from "../pdfManipulation";
+import { wrapTextLines } from "../pdfManipulation/wrapTextLines";
+
+const { createPdf, readPdf } = pdfSurface;
 
 /**
  * A minimal, valid 1x1 PNG.
@@ -291,6 +294,287 @@ describe("createPdf", () => {
       pages: [{ action: "add" }] as never,
     });
     expect(result.buffer.subarray(0, 5).toString("latin1")).toBe("%PDF-");
+  });
+
+  it("wraps text at maxWidth instead of drawing one long line", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            {
+              type: "text",
+              x: 40,
+              y: 700,
+              size: 12,
+              maxWidth: 80,
+              text: "Alpha beta gamma delta epsilon",
+            },
+          ],
+        },
+      ],
+    });
+
+    const text = await readPdf({ fileBuffer: result.buffer });
+    // The sentence is wider than 80pt at 12pt, so it must occupy more than
+    // one visual line.
+    expect(text).not.toContain("Alpha beta gamma delta epsilon");
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "Alpha beta gamma delta epsilon",
+    );
+  });
+
+  it("renders a table with wrapping, alignment and a bold header", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            {
+              type: "table",
+              x: 40,
+              y: 700,
+              size: 9,
+              columns: [{ width: 80 }, { width: 180, align: "right" }],
+              rows: [
+                ["NAME", "DETAIL"],
+                ["Ada", "A long detail cell that wraps inside its column"],
+                ["Grace", "Second row"],
+              ],
+              headerRow: true,
+            },
+          ],
+        },
+      ],
+    });
+
+    const text = await readPdf({ fileBuffer: result.buffer });
+    expect(text.replace(/\s+/g, " ")).toContain(
+      "NAME DETAIL Ada A long detail cell that wraps inside its column Grace Second row",
+    );
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("reports overlapping text boxes instead of shipping them silently", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            { type: "text", x: 40, y: 700, size: 12, text: "first block" },
+            { type: "text", x: 60, y: 700, size: 12, text: "second block" },
+          ],
+        },
+      ],
+    });
+
+    expect(result.warnings).toEqual([
+      {
+        page: 1,
+        first: "first block",
+        second: "second block",
+        x: 60,
+        y: 700,
+      },
+    ]);
+  });
+
+  it("does not warn when text boxes are separated", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            { type: "text", x: 40, y: 700, size: 12, text: "left" },
+            { type: "text", x: 300, y: 700, size: 12, text: "right" },
+          ],
+        },
+      ],
+    });
+
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("rejects a table with no columns", async () => {
+    await expect(
+      createPdf({
+        pages: [
+          {
+            action: "add",
+            items: [{ type: "table", x: 40, y: 700, rows: [["A"]] }],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Invalid table item: columns and rows are required.");
+  });
+
+  it("rejects an empty table column list", async () => {
+    await expect(
+      createPdf({
+        pages: [
+          {
+            action: "add",
+            items: [
+              { type: "table", x: 40, y: 700, columns: [], rows: [["A"]] },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Invalid table item: at least one column is required.");
+  });
+
+  it("rejects a table column with a non-positive width", async () => {
+    await expect(
+      createPdf({
+        pages: [
+          {
+            action: "add",
+            items: [
+              {
+                type: "table",
+                x: 40,
+                y: 700,
+                columns: [{ width: 0 }],
+                rows: [["A"]],
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow(
+      "Invalid table item: every column needs a positive width.",
+    );
+  });
+
+  it("rejects a table with no rows", async () => {
+    await expect(
+      createPdf({
+        pages: [
+          {
+            action: "add",
+            items: [
+              {
+                type: "table",
+                x: 40,
+                y: 700,
+                columns: [{ width: 100 }],
+                rows: [],
+              },
+            ],
+          },
+        ],
+      }),
+    ).rejects.toThrow("Invalid table item: at least one row is required.");
+  });
+
+  it("does not mix overlap warnings across pages", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [{ type: "text", x: 40, y: 700, size: 12, text: "page one" }],
+        },
+        {
+          action: "add",
+          items: [{ type: "text", x: 40, y: 700, size: 12, text: "page two" }],
+        },
+      ],
+    });
+
+    expect(result.warnings).toEqual([]);
+  });
+
+  it("reports the page number of a real overlap", async () => {
+    const result = await createPdf({
+      pages: [
+        { action: "add", items: [] },
+        {
+          action: "add",
+          items: [
+            { type: "text", x: 40, y: 700, size: 12, text: "first" },
+            { type: "text", x: 50, y: 700, size: 12, text: "second" },
+          ],
+        },
+      ],
+    });
+
+    expect(result.warnings).toEqual([
+      {
+        page: 2,
+        first: "first",
+        second: "second",
+        x: 50,
+        y: 700,
+      },
+    ]);
+  });
+
+  it("renders a Times Roman table header with its bold face", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            {
+              type: "table",
+              x: 40,
+              y: 700,
+              font: "TimesRoman",
+              headerRow: true,
+              columns: [{ width: 100 }, { width: 100 }],
+              rows: [
+                ["HEAD", "VALUE"],
+                ["a", "1"],
+              ],
+            },
+          ],
+        },
+      ],
+    });
+
+    const text = await readPdf({ fileBuffer: result.buffer });
+    expect(text.replace(/\s+/g, " ")).toContain("HEAD VALUE a 1");
+    expect(result.warnings).toEqual([]);
+  });
+});
+
+describe("public surface", () => {
+  it("exports the drawing API and not the peer loaders", () => {
+    expect(Object.keys(pdfSurface).sort()).toEqual(["createPdf", "readPdf"]);
+  });
+});
+
+describe("wrapTextLines", () => {
+  const perChar = (width: number) => ({
+    widthOfTextAtSize: (text: string) => text.length * width,
+  });
+
+  it("wraps words to the widest line that fits", () => {
+    expect(wrapTextLines("one two three four", perChar(5), 10, 45)).toEqual([
+      "one two",
+      "three",
+      "four",
+    ]);
+  });
+
+  it("keeps paragraph breaks and blank lines", () => {
+    expect(
+      wrapTextLines("alpha beta\n\ngamma delta", perChar(5), 10, 55),
+    ).toEqual(["alpha beta", "", "gamma delta"]);
+  });
+
+  it("hard-breaks a word wider than the column", () => {
+    expect(wrapTextLines("abcdefghij", perChar(5), 10, 20)).toEqual([
+      "abcd",
+      "efgh",
+      "ij",
+    ]);
+  });
+
+  it("leaves text untouched when maxWidth is not positive", () => {
+    expect(wrapTextLines("hello world", perChar(5), 10, 0)).toEqual([
+      "hello world",
+    ]);
   });
 });
 

@@ -1,5 +1,4 @@
 export type * from "./types/JsonToMarkdown";
-export type * from "./types/PdfManipulation";
 export type * from "./types/SchemaParser";
 export type * from "./types/SpreadsheetsManipulation";
 export * from "./chunkTextByTokens";
