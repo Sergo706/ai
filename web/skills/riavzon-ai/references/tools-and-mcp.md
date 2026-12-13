@@ -117,7 +117,7 @@ Gate risky custom, built-in (`CommonToolEntry`), or MCP (`McpToolPolicy`) tools 
 
 ## MCP Servers (`tools.mcp` & `createMcpToolset`)
 
-Requires `@modelcontextprotocol/client`. Connects to Streamable HTTP MCP endpoints, converts each MCP tool into an OpenAI function definition + live `ToolSpec`, supports namespacing and exclusion lists, and extracts `text` blocks, text `resource` entries (`resource.text`), `resource_link`, and `structuredContent`. **Binary MCP returns (`image`, `audio`, and `resource.blob` blocks) are omitted and are never provided to the model** (returning only binary blocks with no `structuredContent` yields `""`).
+Requires `@modelcontextprotocol/client`. Connects to Streamable HTTP MCP endpoints, converts each MCP tool into an OpenAI function definition + live `ToolSpec`, supports namespacing and exclusion lists, prefers `structuredContent`, and parses `content` blocks: text and text resources pass through; `image` blocks and `image/*` blobs become `<image mimeType="..." bytes="..." />` markers; `audio` becomes `<video_transcript>` text (skipped with a warning when whisper.cpp is unconfigured); other `resource.blob` payloads go through `parseDocuments()` as `<file>` text. Configure per server with `contentParsers: { enabled?, images?, audio?, documents? }`. Parse failures warn and skip the block; they never fail the tool call.
 
 ```ts
 import { createAgent, createMcpToolset } from "@riavzon/ai";
@@ -134,6 +134,11 @@ const agent = await createAgent({
         auth: { type: "bearer", token: () => process.env.MCP_TOKEN ?? "" },
         exclude: ["admin_tool"],
         policy: { maxCalls: 6, concurrency: 2, cache: { ttl: 300 } },
+        contentParsers: {
+          documents: { enabled: true, maxPdfPages: 10 },
+          images: { enabled: true },
+          audio: { enabled: false },
+        },
       },
     ],
   },

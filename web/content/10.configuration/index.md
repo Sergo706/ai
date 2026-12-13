@@ -133,9 +133,10 @@ Set global defaults for the built-in `extractor` tool and standalone URL extract
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `ytDlpBin` | `string` | `undefined` | Custom path to the `yt-dlp` binary for media extraction. |
-| `whisperCppBin` | `string` | `undefined` | Custom path to the `whisper.cpp` binary for local transcription. |
-| `whisperCppModelPath` | `string` | `undefined` | Path to a local `whisper.cpp` GGML model file. |
-| `disableLocalWhisper` | `boolean` | `false` | Disables local `whisper.cpp` transcription fallback. |
+| `whisperCppBin` | `string` | `undefined` | Custom path to the `whisper.cpp` binary for local transcription. Required for audio attachments. |
+| `whisperCppModelPath` | `string` | `undefined` | Path to a local `whisper.cpp` GGML model file. Required for audio attachments. |
+| `whisperCppModelVadPath` | `string` | `undefined` | Path to the Silero VAD GGML model used for long-form audio chunking. Required for audio attachments. |
+| `disableLocalWhisper` | `boolean` | `false` | Disables local `whisper.cpp` transcription fallback in the `extractor` tool. It does not affect attachment or MCP audio parsing. |
 | `mediaTranscript` | `"auto" \| "prefer"` | `undefined` | Default media transcription mode. When omitted, direct audio/video URLs (`.mp3`, `.mp4`, `.wav`, `.m3u8`) and Loom links use `"prefer"`, while standard web pages use `"auto"`. |
 | `youtubeTranscript` | `"auto" \| "web" \| "apify" \| "yt-dlp" \| "no-auto"` | `"auto"` | Default YouTube transcript resolution strategy. |
 | `transcriptTimestamps` | `boolean` | `false` | Includes timestamps in extracted media transcripts by default. |
@@ -151,7 +152,7 @@ Set global defaults for the built-in `extractor` tool and standalone URL extract
 | `llmModel` | `string` | `undefined` | Default model ID for `summarizeWithLlm()` when `options.model` is omitted. |
 | `llmLength` | `"short" \| "medium" \| "long" \| "xl" \| "xxl"` | `"medium"` | Default summary length preset for `summarizeWithLlm()`. |
 
-Pass local media binaries or cloud transcription keys when you extract direct audio, video, or Loom URLs:
+Pass local media binaries or cloud transcription keys when you extract direct audio, video, or Loom URLs. The same `whisperCpp*` settings let agent attachments and MCP audio blocks transcribe local uploads; when any of the three whisper paths is missing, those callers skip audio with a warning instead of throwing.
 
 ```ts [src/ai-config.ts]
 import OpenAI from "openai";
@@ -169,6 +170,7 @@ await configuration({
     ytDlpBin: "/usr/local/bin/yt-dlp",
     whisperCppBin: "/usr/local/bin/whisper-cli",
     whisperCppModelPath: "/models/ggml-small.bin",
+    whisperCppModelVadPath: "/models/ggml-silero-v6.2.0.bin",
     maxTextBytes: 5 * 1024 * 1024,
     transcription: {
       groqApiKey: process.env.GROQ_API_KEY,

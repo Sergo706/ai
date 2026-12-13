@@ -536,7 +536,7 @@ describe("createMcpToolset", () => {
     await toolset.close();
   });
 
-  it("extracts text from embedded resources and resource links while ignoring binary blocks", async () => {
+  it("extracts text from embedded resources and resource links", async () => {
     const server = track(
       await startMcpServer({
         tools: [
@@ -557,24 +557,6 @@ describe("createMcpToolset", () => {
                 uri: "https://example.com/spec",
                 name: "API Spec",
                 description: "REST endpoints",
-              },
-              {
-                type: "image",
-                data: "iVBORw0KGgoAAAANSUhEUg==",
-                mimeType: "image/png",
-              },
-              {
-                type: "audio",
-                data: "SUQzAwAAAAAA",
-                mimeType: "audio/mpeg",
-              },
-              {
-                type: "resource",
-                resource: {
-                  uri: "file:///docs/archive.bin",
-                  mimeType: "application/octet-stream",
-                  blob: "AQIDBA==",
-                },
               },
             ],
           },
@@ -597,9 +579,6 @@ describe("createMcpToolset", () => {
         "API Spec https://example.com/spec: REST endpoints",
       ].join("\n"),
     );
-    expect(String(output)).not.toContain("iVBORw0KGgo");
-    expect(String(output)).not.toContain("SUQzAw");
-    expect(String(output)).not.toContain("AQIDBA");
     await toolset.close();
   });
 

@@ -296,24 +296,44 @@ Minimum cosine similarity required for a cached reply hit. Default: `0.9`.
 
 ### `attachments` (`AttachmentOptions`)
 
-Validation and extraction limits applied when `input.files` are passed on a turn. Only extracted text from supported formats (PDF, CSV, XLSX, and `text/*`) is forwarded into the user prompt; binary files such as images, audio, and video are not supported.
+Per-parser configuration for files passed in `input.files`. Documents and text files become `<file>` text parts, images become real `image_url` parts, and audio becomes a `<video_transcript>` text part. Global limits apply to every parser unless that parser overrides them, and each parser is a discriminated union on `enabled`. See [File Attachments](/agents/attachments).
 
 ::collapsible{name="AttachmentOptions properties"}
 :::field-group
-::::field{name="maxFiles" type="number"}
-Maximum number of files accepted per turn. Default: `3`.
+::::field{name="documents" type="DocumentAttachmentOptions"}
+Document and text parser config. Pass `{ enabled: false }` to skip document inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `mimeTypes`, `maxPdfPages`.
 ::::
+
+    ::::field{name="images" type="ImageAttachmentOptions"}
+    Image parser config. Pass `{ enabled: false }` to skip image inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `allowedMimes`, `fetchRemoteUrls`, `fetchTimeoutMs`, `imageDetail`, `concurrency`.
+    ::::
+
+    ::::field{name="audio" type="AudioAttachmentOptions"}
+    Audio parser config. Pass `{ enabled: false }` to skip audio inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `allowedMimes`, `fetchTimeoutMs`, `concurrency`, `isLongAudioFile`. Audio is skipped when whisper.cpp is not configured; the turn never throws for it.
+    ::::
+
+    ::::field{name="maxFiles" type="number"}
+    Maximum attachments per turn across every kind. Default: `3`.
+    ::::
 
     ::::field{name="maxBytes" type="number"}
     Maximum size of a single file in bytes. Default: `10485760` (10 MB).
     ::::
 
     ::::field{name="mimeTypes" type="readonly string[]"}
-    Extra accepted MIME types on top of any `text/*` type. Default: `application/pdf`, `text/csv`, and `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`.
+    Document MIME types accepted unless `documents.mimeTypes` overrides them. Any `text/*` type is always accepted. Default: `application/pdf`, `text/csv`, and `application/vnd.openxmlformats-officedocument.spreadsheetml.sheet`.
     ::::
 
     ::::field{name="maxPdfPages" type="number"}
-    Maximum number of PDF pages extracted before text is truncated. Default: `5`.
+    PDF pages extracted before truncation unless `documents.maxPdfPages` overrides it. Default: `5`.
+    ::::
+
+    ::::field{name="imageDetail" type="'auto' | 'low' | 'high'"}
+    OpenAI image `detail` hint applied to every image part. Default: `"auto"`.
+    ::::
+
+    ::::field{name="concurrency" type="number"}
+    Batch width for images and audio. Each parser can override it.
     ::::
 
 :::
@@ -424,8 +444,8 @@ The user prompt for this turn.
     Manual `HistoryMessage[]` list used only for stateless agents (ignored when `conversation` is configured).
     ::::
 
-    ::::field{name="files" type="readonly File[]"}
-    Attached files parsed into text and prepended to the user message for this turn. Binary files (images, audio, video, raw binaries) are not supported; see [Attachments & Semantic Cache](/agents/attachments-and-caching#file-attachments).
+    ::::field{name="files" type="readonly AttachmentInput[]"}
+    Attachments for this turn. A plain `File` is classified by MIME type; use `{ type: "image" | "audio" | "document", source }` for URLs and raw bytes. Parsed documents and transcripts become text parts and images become `image_url` parts. See [File Attachments](/agents/attachments).
     ::::
 
     ::::field{name="runId" type="string"}
@@ -492,7 +512,7 @@ Information about the user:
 - Other: <JSON array of user.other>
 ```
 
-Only populated fields are included; if `input.user` has no populated fields, nothing is appended. For exact prompt formats injected by attachments, compaction, tool execution, and structured-output repair, see [Attachments & Semantic Cache](/agents/attachments-and-caching#exact-prompt-format-injected-for-attached-files), [Conversations & Compaction](/agents/conversations-and-compaction#exact-prompts-injected-by-compaction), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-error-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode).
+Only populated fields are included; if `input.user` has no populated fields, nothing is appended. For exact prompt formats injected by attachments, compaction, tool execution, and structured-output repair, see [File Attachments](/agents/attachments#understand-what-the-model-receives), [Conversations & Compaction](/agents/conversations-and-compaction#compaction-behavior), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-error-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode).
 ::
 
 #### `ChatInput.json` (`JsonOptions<S>`)
@@ -640,8 +660,12 @@ Persist multi-turn threads, replay tool traces across turns, and keep long histo
 Request raw JSON mode or Zod-validated objects with automatic repair retries.
 :::
 
-:::card{icon="i-lucide-paperclip" title="Attachments & Semantic Cache" to="/agents/attachments-and-caching"}
-Parse uploaded PDFs, spreadsheets, and text files, and serve near-identical repeated questions from the semantic cache.
+:::card{icon="i-lucide-paperclip" title="File Attachments" to="/agents/attachments"}
+Attach PDFs, spreadsheets, images, and audio; configure each parser and control what the model receives and what is stored.
+:::
+
+:::card{icon="i-lucide-gauge" title="Semantic Caching" to="/agents/semantic-caching"}
+Serve near-identical repeated questions from a vector-backed cache with tenant scoping and tool poisoning.
 :::
 
 :::card{icon="i-lucide-shield-check" title="Durable Agent Runs" to="/agents/agent-runs"}

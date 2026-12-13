@@ -174,6 +174,17 @@ export function createLibMigrator(
         await db.schema.dropTable("documents").ifExists().execute();
       },
     },
+    "002_message_parts": {
+      async up(db) {
+        await db.schema
+          .alterTable("messages")
+          .addColumn("parts", jsonType)
+          .execute();
+      },
+      async down(db) {
+        await db.schema.alterTable("messages").dropColumn("parts").execute();
+      },
+    },
   };
 
   return new Migrator({

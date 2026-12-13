@@ -6,6 +6,7 @@ import {
   CompactionState,
   HistoryMessage,
 } from "../types/Compaction";
+import { buildUserContent } from "./messageContent";
 
 /** No compaction has ever run for this conversation. */
 export const EMPTY_COMPACTION_STATE: CompactionState = {
@@ -14,7 +15,14 @@ export const EMPTY_COMPACTION_STATE: CompactionState = {
 };
 
 function toMessage(message: HistoryMessage): ChatCompletionMessageParam {
-  return { role: message.role, content: message.message };
+  if (message.role === "user") {
+    return {
+      role: "user",
+      content: buildUserContent(message.parts ?? [], message.message),
+    };
+  }
+
+  return { role: "assistant", content: message.message };
 }
 
 /**
@@ -80,12 +88,36 @@ function leadingSystemMessage(
   return [{ role: "system", content: parts.join("\n\n") }];
 }
 
+function summaryBlock(message: HistoryMessage): string {
+  const blocks: string[] = [];
+  const textParts =
+    message.role === "user"
+      ? (message.parts ?? [])
+          .filter((part) => part.type === "text")
+          .map((part) => part.text)
+      : [];
+  const text = [message.message, ...textParts]
+    .filter((part) => part.trim().length > 0)
+    .join("\n\n");
+
+  if (text.length > 0) blocks.push(`${message.role}: ${text}`);
+
+  for (const step of message.trace?.steps ?? []) {
+    if (step.result.trim().length > 0) {
+      blocks.push(`tool result: ${step.result}`);
+    }
+  }
+
+  return blocks.join("\n\n");
+}
+
 function buildSummaryPrompt(
   previousSummary: string | null,
   messages: HistoryMessage[],
 ): string {
   const transcript = messages
-    .map((m) => `${m.role}: ${m.message}`)
+    .map(summaryBlock)
+    .filter((block) => block.length > 0)
     .join("\n\n");
 
   const carryOver = previousSummary

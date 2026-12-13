@@ -12,6 +12,12 @@ import { registerRun, publish } from "../runs/runRegistry";
 import type { RunHandle } from "../runs/types";
 import type { AgentEvent, ToolLoopOptions } from "../types/ToolExecutionTypes";
 import { cachedTurn } from "./cachedTurn";
+import {
+  assertAttachmentLimits,
+  prepareAttachmentInputs,
+  resolveAttachmentOptions,
+} from "./attachments";
+import { buildUserContent } from "../chat/messageContent";
 import { buildFinisher } from "./finish";
 import { runJsonTurn } from "./jsonTurn";
 import { buildHistoryMessages } from "./prompt";
@@ -76,11 +82,65 @@ export async function buildAgent<TMeta = unknown>(
     const model = turnModel(config.model, input.model);
     const meta = { ...config.meta, ...input.meta } as TMeta;
 
-    const attachments = await parseFiles(
-      input.files === undefined ? undefined : [...input.files],
-      input.message,
-      config.attachments,
+    const attachmentOptions = resolveAttachmentOptions(config.attachments);
+    const attachmentInputs = prepareAttachmentInputs(
+      input.files,
+      attachmentOptions,
+      log,
     );
+    assertAttachmentLimits(attachmentInputs, attachmentOptions);
+
+    const attachmentParts = await parseFiles(attachmentInputs, {
+      documents: {
+        maxFiles: attachmentOptions.documents.maxFiles,
+        ...(attachmentOptions.documents.maxBytes === undefined
+          ? {}
+          : { maxBytes: attachmentOptions.documents.maxBytes }),
+        ...(attachmentOptions.documents.mimeTypes === undefined
+          ? {}
+          : { mimeTypes: attachmentOptions.documents.mimeTypes }),
+        ...(attachmentOptions.documents.maxPdfPages === undefined
+          ? {}
+          : { maxPdfPages: attachmentOptions.documents.maxPdfPages }),
+      },
+      images: {
+        ...(attachmentOptions.images.maxBytes === undefined
+          ? {}
+          : { maxBytes: attachmentOptions.images.maxBytes }),
+        ...(attachmentOptions.images.allowedMimes === undefined
+          ? {}
+          : { allowedMimes: attachmentOptions.images.allowedMimes }),
+        ...(attachmentOptions.images.fetchRemoteUrls === undefined
+          ? {}
+          : { fetchRemoteUrls: attachmentOptions.images.fetchRemoteUrls }),
+        ...(attachmentOptions.images.fetchTimeoutMs === undefined
+          ? {}
+          : { fetchTimeoutMs: attachmentOptions.images.fetchTimeoutMs }),
+        ...(attachmentOptions.images.concurrency === undefined
+          ? {}
+          : { concurrency: attachmentOptions.images.concurrency }),
+      },
+      audio: {
+        ...(attachmentOptions.audio.maxBytes === undefined
+          ? {}
+          : { maxBytes: attachmentOptions.audio.maxBytes }),
+        ...(attachmentOptions.audio.allowedMimes === undefined
+          ? {}
+          : { allowedMimes: attachmentOptions.audio.allowedMimes }),
+        ...(attachmentOptions.audio.fetchTimeoutMs === undefined
+          ? {}
+          : { fetchTimeoutMs: attachmentOptions.audio.fetchTimeoutMs }),
+        ...(attachmentOptions.audio.concurrency === undefined
+          ? {}
+          : { concurrency: attachmentOptions.audio.concurrency }),
+      },
+      imageDetail: attachmentOptions.images.imageDetail,
+      ...(input.signal === undefined ? {} : { signal: input.signal }),
+    });
+
+    const userContent = buildUserContent(attachmentParts, input.message);
+    const storedParts = attachmentParts.length > 0 ? attachmentParts : null;
+    const hasFiles = attachmentInputs.length > 0;
 
     const resolved =
       persistsConversation && input.userId !== undefined
@@ -120,8 +180,8 @@ export async function buildAgent<TMeta = unknown>(
       options: config.semanticCache,
       conversationId,
       userId: input.userId,
-      hasFiles: attachments.hasFiles,
-      message: attachments.message,
+      hasFiles,
+      message: input.message,
       embedding,
       log,
       run,
@@ -130,7 +190,12 @@ export async function buildAgent<TMeta = unknown>(
     if (cacheHit !== null) return cacheHit;
 
     if (conversationId !== undefined && embedding !== undefined) {
-      await saveUserMessage(conversationId, attachments.message, embedding);
+      await saveUserMessage(
+        conversationId,
+        input.message,
+        embedding,
+        storedParts,
+      );
     }
 
     const onConfirm = input.onConfirm ?? config.tools?.onConfirm;
@@ -161,7 +226,7 @@ export async function buildAgent<TMeta = unknown>(
       systemInstructions: config.systemInstructions,
       userContext: userContext(input.user),
       history: historyMessages,
-      message: attachments.message,
+      message: userContent,
     });
 
     const json = input.json as JsonOptions | undefined;
@@ -223,7 +288,7 @@ export async function buildAgent<TMeta = unknown>(
       await createRun({
         id: run.id,
         kind: run.kind,
-        query: attachments.message,
+        query: input.message,
         userId: input.userId ?? null,
         conversationId,
         ...(config.runs?.name === undefined

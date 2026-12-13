@@ -3,6 +3,9 @@ import type {
   OAuthClientProvider,
 } from "@modelcontextprotocol/client";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
+import type { ParseFileLimits } from "../utils/documentParser";
+import type { ParseImagesOptions } from "../utils/imageTypeTob64";
+import type { ParseAudioOptions } from "../utils/parseAudioFiles/parseAudioFiles";
 import type { ToolSpec } from "../tools/toolRegistry";
 
 export type McpAuth =
@@ -24,6 +27,48 @@ export type McpAuth =
  * gating.
  */
 export type McpToolPolicy = Omit<ToolSpec, "name" | "make" | "definitions">;
+
+/** Image content parser config. */
+export type McpImageParserOptions =
+  { enabled: false } | ({ enabled: true } & ParseImagesOptions);
+
+/** Audio content parser config. */
+export type McpAudioParserOptions =
+  { enabled: false } | ({ enabled: true } & ParseAudioOptions);
+
+/** Resource blob/document parser config. */
+export type McpDocumentParserOptions =
+  { enabled: false } | ({ enabled: true } & ParseFileLimits);
+
+/**
+ * Parsing for binary tool-result content blocks.
+ *
+ * Text blocks, text resources and resource links are always kept. Binary blocks
+ * go through the matching parser before the result reaches the model. Tool
+ * results are a text channel, so parsed binaries are folded into the result
+ * text: documents and text blobs as `<file>`, audio as `<video_transcript>`,
+ * and images as an `<image>` marker carrying the detected MIME type and size.
+ *
+ * A parser that fails, or that would need an unconfigured dependency, logs a
+ * warning and skips that block. It never fails the tool call.
+ */
+export interface McpContentParserOptions {
+  /**
+   * Master switch for binary content parsing.
+   *
+   * Set `false` to keep only text blocks and drop every binary block, as
+   * earlier releases did.
+   *
+   * @default true
+   */
+  enabled?: boolean;
+  /** Image blocks. Defaults to enabled with parser defaults. */
+  images?: McpImageParserOptions;
+  /** Audio blocks. Defaults to enabled with parser defaults. */
+  audio?: McpAudioParserOptions;
+  /** Resource blobs containing documents or text. Defaults to enabled. */
+  documents?: McpDocumentParserOptions;
+}
 
 /** One MCP server to connect to. */
 export interface McpServerConfig {
@@ -55,6 +100,12 @@ export interface McpServerConfig {
    * "only two of these may run at once".
    */
   policy?: McpToolPolicy;
+  /**
+   * Parser config for binary tool-result content blocks.
+   *
+   * @default every parser enabled with its own defaults
+   */
+  contentParsers?: McpContentParserOptions;
 }
 
 /** The result of connecting to one or more servers. */

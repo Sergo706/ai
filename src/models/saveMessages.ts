@@ -1,6 +1,7 @@
 import { getConfiguration, getDb } from "../config/config";
 import type { MessageTrace } from "../db/schema";
 import { toJson, toVec } from "../db/utils";
+import type { ParsedFilePart } from "../types/MessageContent";
 
 /**
  * Store a user message, with its embedding for later retrieval.
@@ -8,11 +9,13 @@ import { toJson, toVec } from "../db/utils";
  * @param conversationId - Conversation the message belongs to.
  * @param content - The message text.
  * @param embedding - Vector from `generateMatchingEmbedding`.
+ * @param parts - Parsed attachment parts for the turn, or `null` for none.
  */
 export async function saveUserMessage(
   conversationId: number,
   content: string,
   embedding: number[],
+  parts: ParsedFilePart[] | null = null,
 ): Promise<void> {
   await getDb()
     .insertInto("messages")
@@ -20,6 +23,7 @@ export async function saveUserMessage(
       conversation_id: conversationId,
       role: "user",
       content,
+      parts: toJson(parts),
       embedding: toVec(embedding),
     })
     .execute();

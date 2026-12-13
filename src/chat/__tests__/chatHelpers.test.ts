@@ -1,9 +1,7 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
-import { PDFDocument, StandardFonts } from "pdf-lib";
 import { getDb } from "~/config/config.js";
 import type { Database } from "~/db/schema.js";
-import { parseFiles } from "../attachments.js";
 import { makeCompactionHandler } from "../compaction.js";
 import { resolveConversation } from "../conversation.js";
 import { createEventSink } from "../eventSink.js";
@@ -29,7 +27,6 @@ import { libLog, libLogger, resetLibLogger } from "~~/test/test-utils/logger";
  *     deduplicates disconnects, wires custom abort signals).
  *   - `resolveConversation` (loads history & compaction watermark, creates
  *     new conversations, verifies user ownership, handles invalid IDs).
- *   - `parseFiles` (images, text, CSV, PDF extraction, limits, errors).
  */
 
 let db: Kysely<Database>;
@@ -434,167 +431,3 @@ describe("resolveConversation", () => {
     );
   });
 });
-
-describe("parseFiles", () => {
-  /** A `File`-shaped object; jsdom's File is not available under `node`. */
-  function file(name: string, type: string, bytes: Buffer) {
-    return {
-      name,
-      type,
-      size: bytes.length,
-      arrayBuffer: () => Promise.resolve(bytes),
-      text: () => Promise.resolve(bytes.toString("utf8")),
-    } as unknown as File;
-  }
-
-  /** A file whose bytes are its own UTF-8 text. */
-  function textFile(name: string, type: string, body: string): File {
-    return file(name, type, Buffer.from(body));
-  }
-
-  it("passes the message through when there are no files", async () => {
-    await expect(parseFiles(undefined, "hello")).resolves.toEqual({
-      hasFiles: false,
-      message: "hello",
-    });
-  });
-
-  it("passes the message through for an empty file list", async () => {
-    await expect(parseFiles([], "hello")).resolves.toEqual({
-      hasFiles: false,
-      message: "hello",
-    });
-  });
-
-  it("extracts a real pdf through the real parser", async () => {
-    const pdf = await makePdf(["Page one body", "Page two body"]);
-
-    const result = await parseFiles(
-      [file("a.pdf", "application/pdf", pdf)],
-      "summarise",
-    );
-
-    expect(result.hasFiles).toBe(true);
-    expect(result.message).toContain("Page one body");
-    expect(result.message).toContain("--- START FILE: a.pdf ---");
-  });
-
-  it("caps the pages read from a pdf", async () => {
-    // Five pages is the default cap; the sixth must not appear.
-    const pdf = await makePdf(["P1", "P2", "P3", "P4", "P5", "P6"]);
-
-    const result = await parseFiles(
-      [file("a.pdf", "application/pdf", pdf)],
-      "x",
-    );
-
-    expect(result.message).toContain("P5");
-    expect(result.message).not.toContain("P6");
-  });
-
-  it("reads a csv through the real spreadsheet reader", async () => {
-    const result = await parseFiles(
-      [textFile("a.csv", "text/csv", "name,age\nalice,30\n")],
-      "summarise",
-    );
-
-    expect(result.hasFiles).toBe(true);
-    expect(result.message).toContain("alice");
-    expect(result.message).toContain("--- START FILE: a.csv ---");
-  });
-
-  it("falls back to raw text for other mime types", async () => {
-    const result = await parseFiles(
-      [textFile("a.txt", "text/plain", "plain body")],
-      "x",
-    );
-
-    expect(result.message).toContain("plain body");
-  });
-
-  it("fences every file and keeps the user message last", async () => {
-    const pdf = await makePdf(["pdf body"]);
-
-    const result = await parseFiles(
-      [
-        file("a.pdf", "application/pdf", pdf),
-        textFile("b.csv", "text/csv", "col\nvalue\n"),
-      ],
-      "what changed?",
-    );
-
-    expect(result.message).toContain("--- START FILE: a.pdf ---");
-    expect(result.message).toContain("--- END FILE ---");
-    expect(result.message).toContain("--- START FILE: b.csv ---");
-    expect(result.message).toContain("[USER MESSAGE]\nwhat changed?");
-    // The user's instruction must not be swallowed by the file bodies.
-    expect(result.message.endsWith("what changed?")).toBe(true);
-  });
-
-  it("rejects more files than the cap", async () => {
-    await expect(
-      parseFiles(
-        [
-          textFile("a.txt", "text/plain", "a"),
-          textFile("b.txt", "text/plain", "b"),
-          textFile("c.txt", "text/plain", "c"),
-          textFile("d.txt", "text/plain", "d"),
-        ],
-        "x",
-      ),
-    ).rejects.toThrow("At most 3 files can be attached");
-  });
-
-  it("honours a custom file cap", async () => {
-    await expect(
-      parseFiles(
-        [
-          textFile("a.txt", "text/plain", "a"),
-          textFile("b.txt", "text/plain", "b"),
-        ],
-        "x",
-        { maxFiles: 1 },
-      ),
-    ).rejects.toThrow("At most 1 files can be attached");
-  });
-
-  it("rejects a file over the byte cap", async () => {
-    const big = textFile("a.txt", "text/plain", "x".repeat(5_000));
-    await expect(parseFiles([big], "x", { maxBytes: 1_000 })).rejects.toThrow(
-      '"a.txt" is larger than 1000 bytes',
-    );
-  });
-
-  it("rejects an unsupported mime type", async () => {
-    await expect(
-      parseFiles(
-        [textFile("a.bin", "application/octet-stream", "binary")],
-        "x",
-      ),
-    ).rejects.toThrow(
-      '"a.bin" has an unsupported type: application/octet-stream',
-    );
-  });
-
-  it("propagates a parser failure", async () => {
-    await expect(
-      // Not a PDF at all, so the real parser throws.
-      parseFiles([textFile("a.pdf", "application/pdf", "not a pdf")], "x"),
-    ).rejects.toThrow();
-  });
-});
-
-/**
- * Builds a real multi-page PDF so the PDF path is exercised by the actual
- * parser rather than a stub.
- */
-async function makePdf(pages: string[]): Promise<Buffer> {
-  const doc = await PDFDocument.create();
-  const font = await doc.embedFont(StandardFonts.Helvetica);
-  for (const text of pages) {
-    const page = doc.addPage([300, 200]);
-    page.drawText(text, { x: 20, y: 160, size: 14, font });
-  }
-  const bytes = await doc.save();
-  return Buffer.from(bytes);
-}

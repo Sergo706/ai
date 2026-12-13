@@ -1,5 +1,6 @@
 import type { ColumnType, Generated, JSONColumnType } from "kysely";
 import type { Checkpoint } from "../types/Checkpoint";
+import type { ParsedFilePart } from "../types/MessageContent";
 
 /** One tool invocation recorded on an assistant message. */
 export interface StoredToolStep {
@@ -140,6 +141,16 @@ export interface MessagesTable {
   role: string;
   /** The message text. */
   content: string;
+  /**
+   * Parsed attachment parts for the turn (document/transcript text and
+   * images). `null` when the turn had no parsed attachments. The user's prompt
+   * lives in `content` and is appended when the provider payload is built.
+   */
+  parts: JSONColumnType<
+    ParsedFilePart[] | null,
+    string | null | undefined,
+    string | null
+  >;
   /** Reasoning rounds and tool steps, when the assistant called tools. */
   trace: JSONColumnType<
     MessageTrace | null,

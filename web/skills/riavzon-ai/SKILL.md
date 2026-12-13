@@ -117,7 +117,14 @@ export const supportAgent = await createAgent<{ tenantId: string }>({
     tokenThreshold: 16_000,
     keepRecentMessages: 8,
   },
-  attachments: { maxFiles: 3, maxBytes: 10_000_000, maxPdfPages: 5 },
+  attachments: {
+    maxFiles: 4,
+    maxBytes: 8_000_000,
+    imageDetail: "high",
+    documents: { enabled: true, maxPdfPages: 10 },
+    images: { enabled: true, allowedMimes: ["image/png", "image/jpeg"] },
+    audio: { enabled: true, isLongAudioFile: true },
+  },
   semanticCache: { similarity: 0.92, windowHours: 24 },
 });
 ```
@@ -129,7 +136,7 @@ export const supportAgent = await createAgent<{ tenantId: string }>({
 - **Validated JSON (`json: { validate: true, schema }`):** Uses `llmSchemaParser` with automatic repair retries (default `maxRetries: 2`), populating `result.structured`. Unlike streaming text turns, validation failure marks any active run `failed`/`aborted` and **rethrows**.
 - **Stateless mode:** Omit `conversation` (or set `persist: false`) and pass `history: HistoryMessage[]` per turn.
 - **Semantic cache behavior:**
-  - Bypassed when `files` are attached (`hasFiles`).
+  - Bypassed when the turn carries parsed attachment `parts` (documents, images, audio).
   - When `runs` is enabled, a semantic cache hit still creates a real `RunHandle`, publishes `{ type: "chunk", text }` + `{ type: "done" }`, persists the exchange and finished `runs` row, and schedules disposal so clients get instant replies AND a replayable `runId`.
 
 ### Choosing the Right SSE Helper
@@ -152,8 +159,8 @@ Always pair streams with `setSseHeaders()` (`text/event-stream`, `no-cache`, `X-
 - **`AgentConfig.embedding`:** Declared on `AgentConfig`, but `createAgent()` currently reads global `embeddingConfig` from `configuration()`.
 - **`runs` toggle:** Providing `runs` on `createAgent()` always registers a `RunHandle` in process memory.
 - **Generated file tools (`pdf_creator`, `create_styled_spreadsheet`):** Require Redis (`ioredis`) in `configuration({ redis })` to store download bytes under `fileKey`, served via `readGeneratedFile(fileKey)`.
-- **File attachments (`input.files`) are text-only:** Binary files (images, audio, video, `.docx`, raw binaries) are rejected by `parseFiles()`. Supported PDF/CSV/XLSX/`text/*` files are extracted as plain text/Markdown and prepended directly into the `{ role: "user" }` content as `[USER UPLOADED FILES FOR CONTEXT]\n--- START FILE: <name> ---\n...\n--- END FILE ---\n\n[USER MESSAGE]\n<message>` (never sent as multimodal/image parts).
-- **MCP binary returns are omitted:** `createMcpToolset()` / `tools.mcp` extracts only `text`, text `resource.text`, `resource_link`, and `structuredContent`. Binary `image`, `audio`, and `resource.blob` blocks are skipped silently and never provided to the model.
+- **File attachments (`input.files`) are multimodal:** A plain `File` is classified by MIME type (`image/*` → image, `audio/*` → audio, else document); use `{ type, source }` for URLs and raw bytes. Documents/PDF/CSV/XLSX/text become `<file name="...">` text parts, images become real `image_url` parts (data URI + `detail`), and audio becomes a `<video_transcript>` part via whisper.cpp. `parseFiles(files, options)` returns `ParsedFilePart[]`; `buildUserContent(parts, message)` merges them with the prompt and adds a `[USER MESSAGE]` marker when parts exist. `messages.content` stores the raw prompt and `messages.parts` stores the parts, never the combined payload. Audio is skipped with a warning when `extractor.whisperCppBin`, `whisperCppModelPath`, or `whisperCppModelVadPath` is missing; the turn never throws for it.
+- **MCP binary content is parsed:** `createMcpToolset()` / `tools.mcp` prefers `structuredContent`, otherwise parses `content`: text blocks and text resources pass through, `image` blocks and `image/*` blobs become `<image mimeType="..." bytes="..." />` markers, `audio` blocks become `<video_transcript>` text (skipped with a warning when whisper.cpp is unconfigured), and other `resource.blob` payloads go through `parseDocuments()` as `<file>` text. Configure with `contentParsers: { enabled?, images?, audio?, documents? }`; parse failures warn and skip the block without failing the tool call.
 - **Tool confirmation fails closed:** Any custom, built-in (`CommonToolEntry`), or MCP (`McpToolPolicy`) tool with `requireConfirmation` (boolean or predicate) requires either a tool-specific `spec.onConfirm` or a shared `tools.onConfirm` / per-turn `input.onConfirm` fallback; missing callbacks return `CONFIRMATION_REQUIRED` without running the handler, and returning `false` returns `USER_DENIED`. Set `concurrency: 1` on tools prompting interactive CLIs.
 - **Hidden prompt injections to know when debugging:** `createAgent()` appends `Information about the user:` lines to `systemInstructions` when `input.user` is set; compaction sends an internal summarizer prompt and injects a second `{ role: "system", content: "[System Note: Earlier conversation summary: ...]" }` message; `executeToolLoop()` appends a trailing synthesis `{ role: "system" }` message only when tool budgets exhaust or no tools run; `limitTool()` returns `TOOL_LIMIT_REACHED` telling the model not to call the tool again; `confirmTool()` returns `USER_DENIED` telling the model to ask for an alternative or stop; `llmSchemaParser()` appends a correction `{ role: "user" }` message on validation retries.
 - **Tenant scoping in RAG:** Pass `userId` into chat inputs, tool contexts, and retrieval helpers (`searchDbDocs`, `fetchRelevantChunks`, `listToolDocuments`, `readToolDocument`) so vector searches and document listings/reads stay scoped to one owner.

@@ -1,5 +1,8 @@
 import type OpenAI from "openai";
 import type { z } from "zod";
+import type { File } from "node:buffer";
+import type { FileInput, ImageDetail } from "../chat/attachments";
+import type { AllowedAudioMime } from "../utils/parseAudioFiles";
 import type { ToolConfirmationFn, ToolSpec } from "../tools/toolRegistry";
 import type { CommonTools } from "../tools/common-tools-handlers/specs";
 import type { McpServerConfig } from "../types/mcp";
@@ -177,16 +180,179 @@ export interface RunOptions {
 }
 
 /**
- * Limits applied to files the caller attaches to a turn.
+ * A caller-supplied attachment.
+ *
+ * A plain `File` is classified by its MIME type: `image/*` becomes an image,
+ * `audio/*` an audio clip, and everything else a document. Pass a tagged
+ * {@link FileInput} when a URL or string source needs an explicit kind.
+ */
+export type AttachmentInput = File | FileInput;
+
+/** A parser that is turned off. */
+export interface DisabledAttachmentOptions {
+  enabled: false;
+}
+
+/** Document and text parser config. */
+export interface EnabledDocumentAttachmentOptions {
+  enabled: true;
+  /**
+   * Maximum document files per turn.
+   *
+   * @default the global `maxFiles` (3)
+   */
+  maxFiles?: number;
+  /**
+   * Maximum size of one document, in bytes.
+   *
+   * @default the global `maxBytes` (10 MB)
+   */
+  maxBytes?: number;
+  /**
+   * Accepted document MIME types.
+   *
+   * @default PDF, CSV and XLSX, plus every `text/*` type
+   */
+  mimeTypes?: readonly string[];
+  /**
+   * Pages read from a PDF before the text is truncated.
+   *
+   * @default 5
+   */
+  maxPdfPages?: number;
+}
+
+/** Document/text parser config, discriminated on `enabled`. */
+export type DocumentAttachmentOptions =
+  DisabledAttachmentOptions | EnabledDocumentAttachmentOptions;
+
+/** Image parser config. */
+export interface EnabledImageAttachmentOptions {
+  enabled: true;
+  /**
+   * Maximum image files per turn.
+   *
+   * @default the global `maxFiles` (3)
+   */
+  maxFiles?: number;
+  /**
+   * Maximum size of one image, in bytes.
+   *
+   * @default the global `maxBytes` (10 MB)
+   */
+  maxBytes?: number;
+  /**
+   * Accepted image MIME types.
+   *
+   * @default `UNIVERSAL_LLM_IMAGE_MIMES` (jpeg, png, webp, gif)
+   */
+  allowedMimes?: readonly string[];
+  /**
+   * Fetch `http(s)://` image URLs and inline them as data URIs.
+   *
+   * @default true
+   */
+  fetchRemoteUrls?: boolean;
+  /**
+   * Fetch timeout for remote images, in milliseconds.
+   *
+   * @default 15000
+   */
+  fetchTimeoutMs?: number;
+  /**
+   * OpenAI `detail` hint for this parser.
+   *
+   * @default the global `imageDetail` ("auto")
+   */
+  imageDetail?: ImageDetail;
+  /**
+   * Maximum images processed concurrently.
+   *
+   * @default the global `concurrency`, then 10
+   */
+  concurrency?: number;
+}
+
+/** Image parser config, discriminated on `enabled`. */
+export type ImageAttachmentOptions =
+  DisabledAttachmentOptions | EnabledImageAttachmentOptions;
+
+/** Audio parser config. */
+export interface EnabledAudioAttachmentOptions {
+  enabled: true;
+  /**
+   * Maximum audio files per turn.
+   *
+   * @default the global `maxFiles` (3)
+   */
+  maxFiles?: number;
+  /**
+   * Maximum size of one audio clip, in bytes.
+   *
+   * @default the global `maxBytes` (10 MB)
+   */
+  maxBytes?: number;
+  /**
+   * Accepted audio MIME types.
+   *
+   * @default `ALLOWED_AUDIO_MIMES` (mp3, wav, m4a, ogg)
+   */
+  allowedMimes?: readonly AllowedAudioMime[];
+  /**
+   * Fetch timeout for remote audio, in milliseconds.
+   *
+   * @default 30000
+   */
+  fetchTimeoutMs?: number;
+  /**
+   * Maximum clips transcribed concurrently.
+   *
+   * @default the global `concurrency`, then 5
+   */
+  concurrency?: number;
+  /**
+   * Default long-form VAD setting for audio inputs that do not set it.
+   *
+   * @default false
+   */
+  isLongAudioFile?: boolean;
+}
+
+/** Audio parser config, discriminated on `enabled`. */
+export type AudioAttachmentOptions =
+  DisabledAttachmentOptions | EnabledAudioAttachmentOptions;
+
+/**
+ * Limits and per-parser config applied to files the caller attaches to a turn.
+ *
+ * Global values apply to every parser unless that parser overrides them. Each
+ * parser config is a discriminated union on `enabled`, so parser-specific
+ * limits only appear when the parser is on.
  *
  * @example
  * ```ts
- * const attachments: AttachmentOptions = { maxFiles: 2, maxBytes: 5_000_000 };
+ * const attachments: AttachmentOptions = {
+ *   maxFiles: 3,
+ *   maxBytes: 5_000_000,
+ *   documents: { enabled: true, maxPdfPages: 10 },
+ *   images: { enabled: true, imageDetail: "high" },
+ *   audio: { enabled: false },
+ * };
  * ```
  */
 export interface AttachmentOptions {
+  /** Document/text parser config. Defaults to enabled. */
+  documents?: DocumentAttachmentOptions;
+  /** Image parser config. Defaults to enabled. */
+  images?: ImageAttachmentOptions;
   /**
-   * Maximum files per turn.
+   * Audio parser config. Defaults to enabled.
+   *
+   * Audio is skipped with a warning when whisper.cpp is not configured.
+   */
+  audio?: AudioAttachmentOptions;
+  /**
+   * Maximum files per turn, across every attachment kind.
    *
    * @default 3
    */
@@ -198,17 +364,30 @@ export interface AttachmentOptions {
    */
   maxBytes?: number;
   /**
-   * Accepted mime types.
+   * Accepted document MIME types, unless `documents.mimeTypes` overrides it.
    *
-   * @default the formats `parseFiles` can read
+   * @default PDF, CSV and XLSX, plus every `text/*` type
    */
   mimeTypes?: readonly string[];
   /**
-   * Pages read from a PDF before the text is truncated.
+   * Pages read from a PDF before truncation, unless `documents.maxPdfPages`
+   * overrides it.
    *
    * @default 5
    */
   maxPdfPages?: number;
+  /**
+   * OpenAI image `detail` hint used for every image part.
+   *
+   * @default "auto"
+   */
+  imageDetail?: ImageDetail;
+  /**
+   * Concurrency for the image and audio batches.
+   *
+   * Each parser config can override it.
+   */
+  concurrency?: number;
 }
 
 /** Per-agent overrides for the global embedding configuration. */
@@ -391,7 +570,7 @@ export interface ChatInput<TMeta = unknown> {
    */
   history?: readonly HistoryMessage[];
   /** Files to inline. Checked against `AgentConfig.attachments`. */
-  files?: readonly File[];
+  files?: readonly AttachmentInput[];
   /**
    * Owner of the conversation.
    *

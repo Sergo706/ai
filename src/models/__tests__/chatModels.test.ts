@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Kysely } from "kysely";
+import type { ParsedFilePart } from "~/types/MessageContent.js";
 import { getDb } from "~/config/config.js";
 import { fromJson, toJson, toVec } from "~/db/utils.js";
 import type { Database } from "~/db/schema.js";
@@ -53,6 +54,7 @@ async function insertMessage(
     embedding?: number[] | null;
     toolsUsed?: string[] | null;
     trace?: unknown;
+    parts?: ParsedFilePart[] | null;
     createdAt?: string;
   },
 ): Promise<number> {
@@ -62,6 +64,7 @@ async function insertMessage(
       conversation_id: args.conversationId,
       role: args.role,
       content: args.content,
+      parts: toJson(args.parts ?? null),
       embedding:
         args.embedding === undefined || args.embedding === null
           ? null
@@ -182,6 +185,7 @@ describe("getMessages", () => {
     expect(result.ok).toBe(true);
     expectIsoDate(result.date);
     expect(result.data?.map((row) => row.content)).toEqual(["first", "second"]);
+    expect(result.data?.map((row) => row.parts)).toEqual([null, null]);
   });
 
   it("refuses a conversation owned by somebody else", async () => {
@@ -224,6 +228,28 @@ describe("getMessages", () => {
     // (`text`), so callers receive structured values without manual parsing.
     expect(row.toolsUsed).toEqual(["search", "read"]);
     expect(row.trace).toEqual(trace);
+  });
+
+  it("round-trips stored content parts", async () => {
+    const conversationId = await insertConversation(db);
+    const parts: ParsedFilePart[] = [
+      {
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "auto" },
+      },
+    ];
+    await insertMessage(db, {
+      conversationId,
+      role: "user",
+      content: "what is this?",
+      parts,
+    });
+
+    const result = await models.getMessages("u-1", conversationId);
+    const [row] = result.data ?? [];
+
+    expect(row.content).toBe("what is this?");
+    expect(row.parts).toEqual(parts);
   });
 });
 
@@ -284,12 +310,14 @@ describe("loadConversationHistory", () => {
           id: expect.any(Number) as number,
           role: "user",
           message: "hi",
+          parts: null,
           trace: null,
         },
         {
           id: expect.any(Number) as number,
           role: "assistant",
           message: "yo",
+          parts: null,
           trace: null,
         },
       ],
@@ -399,6 +427,44 @@ describe("loadConversationHistory", () => {
     ]);
   });
 
+  it("loads stored content parts for replay", async () => {
+    const conversationId = await insertConversation(db);
+    const parts: ParsedFilePart[] = [
+      {
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "auto" },
+      },
+    ];
+    await insertMessage(db, {
+      conversationId,
+      role: "user",
+      content: "what is this?",
+      parts,
+    });
+
+    const result = await models.loadConversationHistory(
+      "u-1",
+      conversationId,
+      "follow-up",
+    );
+    const [message] = (
+      result.data as {
+        conversation: import("~/types/Compaction.js").HistoryMessage[];
+      }
+    ).conversation;
+
+    expect(message.parts).toEqual(parts);
+    expect(historyToMessages(message)).toEqual([
+      {
+        role: "user",
+        content: [
+          ...parts,
+          { type: "text", text: "[USER MESSAGE]\nwhat is this?" },
+        ],
+      },
+    ]);
+  });
+
   it("refuses a conversation owned by somebody else", async () => {
     const conversationId = await insertConversation(db, { userId: "u-2" });
 
@@ -419,8 +485,14 @@ describe("saveMessages", () => {
   it("stores a user message with its embedding", async () => {
     const conversationId = await insertConversation(db);
     const embedding = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+    const parts: ParsedFilePart[] = [
+      {
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "auto" },
+      },
+    ];
 
-    await models.saveUserMessage(conversationId, "hello", embedding);
+    await models.saveUserMessage(conversationId, "hello", embedding, parts);
 
     const row = await db
       .selectFrom("messages")
@@ -428,8 +500,23 @@ describe("saveMessages", () => {
       .executeTakeFirstOrThrow();
     expect(row.role).toBe("user");
     expect(row.content).toBe("hello");
+    expect(fromJson(row.parts)).toEqual(parts);
     expect(row.conversation_id).toBe(conversationId);
     expect(row.embedding).not.toBeNull();
+  });
+
+  it("stores text-only user messages with null parts", async () => {
+    const conversationId = await insertConversation(db);
+    const embedding = [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8];
+
+    await models.saveUserMessage(conversationId, "hello", embedding);
+
+    const row = await db
+      .selectFrom("messages")
+      .select("parts")
+      .executeTakeFirstOrThrow();
+
+    expect(fromJson(row.parts)).toBeNull();
   });
 
   it("rejects an embedding of the wrong width", async () => {

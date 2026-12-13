@@ -140,6 +140,7 @@ export const configSchema = z.object({
       ytDlpBin: z.string().optional(),
       whisperCppBin: z.string().optional(),
       whisperCppModelPath: z.string().optional(),
+      whisperCppModelVadPath: z.string().optional(),
       disableLocalWhisper: z.boolean().default(false),
       /** Bodies below this many characters count as empty and fall through. */
       minContentCharacters: z.number().int().min(1).default(80),

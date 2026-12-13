@@ -178,7 +178,9 @@ const filtered = await filterAdaptiveChunks(
 
 ## File Generation & Download Helpers
 
-- **Readers:** `readPdf({ fileBuffer, maxPages?, includeMetadata? })`, `readXlsxToMarkdown(buf)`, `readCsvToMarkdown(buf)`, `parseFiles(files, options?)`
+- **Readers:** `readPdf({ fileBuffer, maxPages?, includeMetadata? })`, `readXlsxToMarkdown(buf)`, `readCsvToMarkdown(buf)`
+- **Attachment parsers:** `parseDocuments(files, limits)` for PDF/CSV/XLSX/`text/*`, `parseImagesToB64(images, options)` for validated data URIs, `parseAudioFiles(audios, options)` for whisper.cpp transcripts (always call the returned `cleanup()`), `buffersToFiles(inputs, defaultMime?, names?)`, and `isSupportedDocOrText(bytes)`
+- **High-level composition:** `parseFiles(files, options)` returns `ParsedFilePart[]`; `buildUserContent(parts, message)` merges them with the prompt and adds the `[USER MESSAGE]` marker
 - **Generators:** `createPdf(...)` (`pdf-lib` + `@pdf-lib/fontkit`), `generateStyledSpreadsheet(...)` (`exceljs`)
 - **Serving tool-generated files:** Built-in `pdf_creator` and `create_styled_spreadsheet` return a `fileKey`. Serve downloads from your HTTP route with `readGeneratedFile(fileKey)` (TTL controlled by `AGENT_GENERATED_FILE_TTL`).
 
@@ -186,6 +188,6 @@ const filtered = await filterAdaptiveChunks(
 
 Use exported models directly when building admin UIs, history sidebars, or custom pipelines:
 
-- Conversations & Messages: `getConversations`, `getMessages`, `loadConversationHistory`, `saveUserMessage`, `saveAssistantMessage`, `checkChatSemanticCache`
+- Conversations & Messages: `getConversations`, `getMessages`, `loadConversationHistory`, `saveUserMessage` (fourth argument: parsed `parts`), `saveAssistantMessage`, `checkChatSemanticCache`
 - Vector math: `calculateCosineSimilarity(a, b)`
 - Schema & text helpers: `llmSchemaParser`, `removeThinking`, `removeCodeFence`, `jsonToMarkdown`, `safeUrlProtocol`, `isHttpUrl`

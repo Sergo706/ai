@@ -1,9 +1,5 @@
 export { runAgentStream, type AgentStreamParams } from "./agentStream";
-export {
-  parseFiles,
-  type Attachments,
-  type ParseFileLimits,
-} from "./attachments";
+export * from "./attachments";
 export { resolveConversation, type ResolvedConversation } from "./conversation";
 export {
   EMPTY_COMPACTION_STATE,
@@ -32,3 +28,4 @@ export {
 } from "./requestAbort";
 export { TraceCollector, type TraceExtension } from "./traceCollector";
 export { tryCachedReply } from "./semanticCacheReply";
+export * from "./messageContent"

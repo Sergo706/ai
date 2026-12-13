@@ -1,6 +1,7 @@
 import { getDb } from "../config/config";
 import type { MessageTrace } from "../db/schema";
 import { fromJson } from "../db/utils";
+import type { ParsedFilePart } from "../types/MessageContent";
 
 /**
  * Read every message in a conversation, oldest first.
@@ -35,6 +36,7 @@ export async function getMessages(userId: string, conversationId: number) {
       "id",
       "role",
       "content",
+      "parts",
       "created_at as createdAt",
       "tools_used as toolsUsed",
       "trace",
@@ -48,6 +50,7 @@ export async function getMessages(userId: string, conversationId: number) {
     date: new Date().toISOString(),
     data: rows.map((row) => ({
       ...row,
+      parts: fromJson<ParsedFilePart[]>(row.parts),
       toolsUsed: fromJson<string[]>(row.toolsUsed),
       trace: fromJson<MessageTrace>(row.trace),
     })),

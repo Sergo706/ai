@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import type { ParsedFilePart } from "../../types/MessageContent";
 
 import {
   EMPTY_COMPACTION_STATE,
@@ -56,6 +57,31 @@ describe("historyToMessages", () => {
     });
 
     expect(message).toEqual({ role: "user", content: "hello" });
+  });
+
+  it("prefers stored content parts for a user message", () => {
+    const parts: ParsedFilePart[] = [
+      {
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "auto" },
+      },
+    ];
+
+    const [message] = historyToMessages({
+      id: 1,
+      role: "user",
+      message: "what is this?",
+      parts,
+      trace: null,
+    });
+
+    expect(message).toEqual({
+      role: "user",
+      content: [
+        ...parts,
+        { type: "text", text: "[USER MESSAGE]\nwhat is this?" },
+      ],
+    });
   });
 
   it("passes an assistant message with no steps through unchanged", () => {
@@ -186,6 +212,81 @@ describe("compactHistory", () => {
     expect(prompt).toContain("user: first question");
     expect(prompt).toContain("assistant: first answer");
     expect(prompt).not.toContain("second question");
+  });
+
+  it("includes text attachment parts in the summary prompt", async () => {
+    const parts: ParsedFilePart[] = [
+      { type: "text", text: '<file name="a.txt">\nhello\n</file>' },
+      {
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "auto" },
+      },
+    ];
+    const pending: HistoryMessage[] = [
+      { id: 1, role: "user", message: "summarize", parts },
+      { id: 2, role: "assistant", message: "done" },
+      { id: 3, role: "user", message: "next" },
+    ];
+    let prompt = "";
+
+    await compactHistory(
+      pending,
+      EMPTY_COMPACTION_STATE,
+      compaction({ keepRecentMessages: 1, tokenThreshold: 5 }),
+      (value) => {
+        prompt = value;
+        return Promise.resolve("summary");
+      },
+    );
+
+    expect(prompt).toContain(
+      'user: summarize\n\n<file name="a.txt">\nhello\n</file>',
+    );
+    expect(prompt).not.toContain("data:image/png");
+  });
+
+  it("includes tool results without steps or reasoning", async () => {
+    const pending: HistoryMessage[] = [
+      { id: 1, role: "user", message: "find it" },
+      {
+        id: 2,
+        role: "assistant",
+        message: "the answer",
+        trace: {
+          reasoning: [{ round: 1, text: "secret reasoning" }],
+          steps: [
+            {
+              id: "call-1",
+              name: "search",
+              args: { query: "private query" },
+              ok: true,
+              durationMs: 1,
+              callIndex: 0,
+              callTotal: 1,
+              result: "tool result text",
+              previewHidden: false,
+            },
+          ],
+        },
+      },
+      { id: 3, role: "user", message: "next" },
+    ];
+    let prompt = "";
+
+    await compactHistory(
+      pending,
+      EMPTY_COMPACTION_STATE,
+      compaction({ keepRecentMessages: 1, tokenThreshold: 5 }),
+      (value) => {
+        prompt = value;
+        return Promise.resolve("summary");
+      },
+    );
+
+    expect(prompt).toContain("tool result: tool result text");
+    expect(prompt).not.toContain("secret reasoning");
+    expect(prompt).not.toContain("search");
+    expect(prompt).not.toContain("private query");
   });
 
   it("carries the existing summary into the merge prompt", async () => {

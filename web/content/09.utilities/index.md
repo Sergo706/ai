@@ -18,6 +18,7 @@ Even if you never use `createAgent()` or `AgenticWorkflowLoop`, `@riavzon/ai` ex
 | **Tokens & text**            | `countTokens`, `chunkByTokens`, `estimateMessageTokens`, `estimateMessagesTokens`, `estimateTextTokens`, `jsonToMarkdown`, `fingerprintQuery` | Budget context windows, chunk documents with overlap, render arbitrary JSON payloads as clean LLM-readable Markdown, and normalize search intents. |
 | **URL safety**               | `safeUrlProtocol`, `isHttpUrl`                                                                                                                | Validate user- or model-supplied URLs safely without throwing.                                                                                     |
 | **PDF & spreadsheets**       | `readPdf`, `createPdf`, `readXlsxToMarkdown`, `readCsvToMarkdown`, `generateStyledSpreadsheet`                                                | Extract Markdown from PDF/XLSX/CSV uploads and create styled downloadable PDFs and Excel/CSV reports.                                              |
+| **Attachment parsers**       | `parseDocuments`, `parseImagesToB64`, `parseAudioFiles`, `buffersToFiles`, `isSupportedDocOrText`                                            | Turn uploaded documents, images, and audio into provider-ready text, data URIs, and transcripts.                                                   |
 | **Generated file downloads** | `fileKey`, `readGeneratedFile`                                                                                                                | Serve binary files created by `pdf_creator` or `create_styled_spreadsheet` over HTTP with ready-to-use `Content-Disposition` headers.              |
 | **Streaming & vectors**      | `framesToStream`, `calculateCosineSimilarity`                                                                                                 | Convert `AsyncIterable<SseFrame>` to SSE streams and compute cosine similarity between dense vectors.                                              |
 
@@ -44,5 +45,16 @@ to: /utilities/files-and-vectors
 ---
 
 Read/create PDFs and Excel/CSV files, serve generated files via `readGeneratedFile()`, and compute similarity with `calculateCosineSimilarity()`.
+:::
+
+:::card
+---
+
+icon: i-lucide-file-search
+title: Attachment Parsers
+to: /utilities/file-parsers
+---
+
+Parse documents, validate and encode images, transcribe audio with whisper.cpp, and wrap raw bytes as `File` objects.
 :::
 ::

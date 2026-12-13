@@ -1,4 +1,7 @@
-import type { ChatCompletionMessageParam } from "openai/resources";
+import type {
+  ChatCompletionContentPart,
+  ChatCompletionMessageParam,
+} from "openai/resources";
 
 /**
  * Builds the message list for one turn: system instructions, then history, then
@@ -11,8 +14,8 @@ import type { ChatCompletionMessageParam } from "openai/resources";
  * @param args.systemInstructions - The agent's identity, written once.
  * @param args.userContext - Pre-formatted context lines, or `""` for none.
  * @param args.history - Already-converted and compacted history.
- * @param args.message - The user's message for this turn, with any file content
- * already inlined.
+ * @param args.message - The user's message for this turn, plus any attachments.
+ * Text-only attachments arrive as one string; images use content parts.
  * @returns Provider-ready messages, ready to send as-is.
  *
  * @example
@@ -29,7 +32,7 @@ export function composeMessages(args: {
   systemInstructions: string;
   userContext: string;
   history: readonly ChatCompletionMessageParam[];
-  message: string;
+  message: string | ChatCompletionContentPart[];
 }): ChatCompletionMessageParam[] {
   const baseSystem = `${args.systemInstructions}${args.userContext}`;
   const systemParts: string[] = [];

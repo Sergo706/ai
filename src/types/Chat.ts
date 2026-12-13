@@ -1,4 +1,5 @@
 import { MessageTrace } from "../db/schema";
+import type { ParsedFilePart } from "./MessageContent";
 import { AgentEvent } from "./ToolExecutionTypes";
 import z from "zod";
 // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -100,6 +101,11 @@ export type AgentPayload = AskSchema & {
     role: "user" | "assistant";
     /** The message text. */
     message: string;
+    /**
+     * Parsed attachment parts (document/transcript text and images). The user's
+     * prompt is stored separately in `message`.
+     */
+    parts?: ParsedFilePart[] | null;
     /** Persisted tool/reasoning trace; only assistant rows carry it. */
     trace?: MessageTrace | null;
   }[];

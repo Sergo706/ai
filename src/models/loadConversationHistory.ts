@@ -2,6 +2,7 @@ import { getDb } from "../config/config";
 import type { MessageTrace } from "../db/schema";
 import { fromJson } from "../db/utils";
 import type { CompactionState } from "../types/Compaction";
+import type { ParsedFilePart } from "../types/MessageContent";
 
 /**
  * Load a conversation's stored turns and compaction state.
@@ -37,7 +38,7 @@ export async function loadConversationHistory(
 
     const dbMessages = await db
       .selectFrom("messages")
-      .select(["id", "role", "content", "trace"])
+      .select(["id", "role", "content", "parts", "trace"])
       .where("conversation_id", "=", existingConv.id)
       .orderBy("id", "asc")
       .execute();
@@ -48,6 +49,7 @@ export async function loadConversationHistory(
         id: msg.id,
         role: msg.role as "user" | "assistant",
         message: msg.content,
+        parts: fromJson<ParsedFilePart[]>(msg.parts),
         trace: fromJson<MessageTrace>(msg.trace),
       }));
 

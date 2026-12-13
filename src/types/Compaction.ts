@@ -1,5 +1,6 @@
 import type { ChatCompletionMessageParam } from "openai/resources";
 import type { MessageTrace } from "../db/schema";
+import type { ParsedFilePart } from "./MessageContent";
 
 /** Thresholds that decide when old messages are folded into a summary. */
 export interface Compaction {
@@ -38,6 +39,11 @@ export interface HistoryMessage {
   role: "user" | "assistant";
   /** The message text. */
   message: string;
+  /**
+   * Parsed attachment parts (document/transcript text and images). The user's
+   * prompt is stored separately in `message` and appended on replay.
+   */
+  parts?: ParsedFilePart[] | null;
   /** Trace captured for assistant turns; replayed as real tool turns. */
   trace?: MessageTrace | null;
 }

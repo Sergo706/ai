@@ -4,12 +4,14 @@ import type {
   Client,
   OAuthClientProvider,
 } from "@modelcontextprotocol/client";
-import { getConfiguration } from "../config/config";
-import { loadPeer } from "../utils/loadPeerDepend";
-import type { McpAuth, McpServerConfig, McpToolset } from "../types/mcp";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
-import type { ToolSpec } from "./toolRegistry";
+import { getConfiguration } from "../config/config";
+import type { Logger } from "../config/configSchema";
+import type { McpAuth, McpServerConfig, McpToolset } from "../types/mcp";
+import { loadPeer } from "../utils/loadPeerDepend";
 import { toolError } from "./execution/protocol";
+import { contentToText, resolveContentParsers } from "./mcpContentParser";
+import type { ToolSpec } from "./toolRegistry";
 
 interface ServerTools {
   definitions: ChatCompletionFunctionTool[];
@@ -79,52 +81,14 @@ function functionName(config: McpServerConfig, toolName: string): string {
   return `${cleanNamespace}__${cleanTool}`.slice(0, MAX_NAME_LENGTH);
 }
 
-function contentToText(content: unknown): string {
-  if (!Array.isArray(content)) return "";
-
-  return content
-    .map((block) => formatContentBlock(block))
-    .filter((text) => text !== "")
-    .join("\n");
-}
-
-function formatContentBlock(block: unknown): string {
-  if (block === null || typeof block !== "object") return "";
-  const rec = block as Record<string, unknown>;
-
-  if (typeof rec.text === "string") return rec.text;
-
-  if (
-    rec.type === "resource" &&
-    rec.resource &&
-    typeof rec.resource === "object"
-  ) {
-    const resource = rec.resource as Record<string, unknown>;
-    if (typeof resource.text === "string" && resource.text !== "") {
-      return resource.text;
-    }
-    return "";
-  }
-
-  if (rec.type === "resource_link") {
-    const uri = typeof rec.uri === "string" ? rec.uri : "";
-    const name = typeof rec.name === "string" ? rec.name : "";
-    const description =
-      typeof rec.description === "string" ? rec.description : "";
-    const label = [name, uri].filter(Boolean).join(" ");
-    if (!label && !description) return "";
-    return description ? `${label}: ${description}`.trim() : label;
-  }
-
-  return "";
-}
-
 async function readServerTools(
   config: McpServerConfig,
   client: Client,
+  log: Logger,
 ): Promise<ServerTools> {
   const definitions: ChatCompletionFunctionTool[] = [];
   const specs: ToolSpec[] = [];
+  const parsers = resolveContentParsers(config.contentParsers);
   let cursor: string | undefined;
 
   do {
@@ -159,7 +123,11 @@ async function readServerTools(
               { signal: context.signal, toolDefinition: tool },
             );
 
-            const text = contentToText(result.content);
+            const text = await contentToText(
+              result.content,
+              result.isError === true ? null : parsers,
+              log,
+            );
 
             if (result.isError === true) {
               return toolError(
@@ -233,7 +201,11 @@ export async function createMcpToolset(
     const collectedSpecs: ToolSpec[] = [];
 
     for (const connection of connections) {
-      const tools = await readServerTools(connection.config, connection.client);
+      const tools = await readServerTools(
+        connection.config,
+        connection.client,
+        log,
+      );
       log.debug(
         {
           namespace: connection.config.namespace,

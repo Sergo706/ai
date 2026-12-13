@@ -13,3 +13,8 @@ export * from "./removeThink";
 export * from "./safeUrlProtocol";
 export * from "./spreadsheetsManipulation";
 export * from "./vectorMath";
+export * from "./documentParser"
+export * from "./imageTypeTob64"
+export * from "./parseAudioFiles"
+export * from "./isTextFile"
+export * from "./toFile"
