@@ -1,4 +1,4 @@
-import { Buffer, File } from "node:buffer";
+import { Buffer } from "node:buffer";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 
 export const PNG_BYTES = Buffer.from(

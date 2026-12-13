@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/restrict-template-expressions */
-import { Buffer, File } from "node:buffer";
+import { Buffer } from "node:buffer";
 import { chunkProcess } from "@riavzon/utils";
 
 export interface Errors {

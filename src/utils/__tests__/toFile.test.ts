@@ -1,4 +1,4 @@
-import { Buffer, File } from "node:buffer";
+import { Buffer } from "node:buffer";
 import { describe, expect, it } from "vitest";
 
 import { buffersToFiles } from "../toFile";

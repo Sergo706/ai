@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/restrict-template-expressions */
-import { Buffer, File } from "node:buffer";
+import { Buffer } from "node:buffer";
 
 export type RawByteInput = Buffer | Uint8Array | File;
 

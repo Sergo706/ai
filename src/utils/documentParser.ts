@@ -1,4 +1,3 @@
-import type { File } from "node:buffer";
 import { readPdf } from "./pdfManipulation";
 import {
   readCsvToMarkdown,

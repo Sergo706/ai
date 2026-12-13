@@ -1,4 +1,3 @@
-import { File } from "node:buffer";
 import type { ImageDetail, ParsedFilePart } from "../types/MessageContent";
 import {
   parseImagesToB64,

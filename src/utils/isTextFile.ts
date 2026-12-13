@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/prefer-for-of */
-import { Buffer, File } from "node:buffer";
+import { Buffer } from "node:buffer";
 import { TextDecoder } from "node:util";
 
 export type BinaryInput = File | Uint8Array | Buffer;

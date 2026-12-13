@@ -1,6 +1,5 @@
 import type OpenAI from "openai";
 import type { z } from "zod";
-import type { File } from "node:buffer";
 import type { FileInput, ImageDetail } from "../chat/attachments";
 import type { AllowedAudioMime } from "../utils/parseAudioFiles";
 import type { ToolConfirmationFn, ToolSpec } from "../tools/toolRegistry";
