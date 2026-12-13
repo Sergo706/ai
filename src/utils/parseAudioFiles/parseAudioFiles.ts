@@ -53,6 +53,12 @@ export interface ParseAudioOptions {
   allowedMimes?: readonly AllowedAudioMime[];
   /** Max audio size in bytes. Defaults to 25 MB (standard Whisper/STT limit). */
   maxBytes?: number;
+  /**
+   * When true (default), fetches `http(s)://` URLs and transcribes the bytes.
+   * When false, a remote URL is rejected with a per-file error; pass downloaded
+   * bytes instead.
+   */
+  fetchRemoteUrls?: boolean;
   /** Custom parent temp directory. Defaults to a fresh os.tmpdir() subfolder. */
   tempDir?: string;
   /** Fetch timeout in milliseconds for remote http(s):// URLs. Defaults to 30_000 (30s). */
@@ -348,6 +354,7 @@ export async function parseAudioFiles(
 ): Promise<AudioResults> {
   const allowed = new Set<string>(options.allowedMimes ?? ALLOWED_AUDIO_MIMES);
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES;
+  const fetchRemote = options.fetchRemoteUrls ?? true;
   const timeoutMs = options.fetchTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   const concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
 
@@ -401,6 +408,16 @@ export async function parseAudioFiles(
           }
 
           rawName = filenameFromUrl(parsedUrl, defaultName);
+
+          if (!fetchRemote) {
+            return {
+              error: {
+                filename: rawName,
+                reason: "Remote audio fetching is disabled",
+              },
+            };
+          }
+
           buffer = await fetchUrlToBuffer(parsedUrl, maxBytes, timeoutMs);
         } else {
           return {

@@ -309,7 +309,7 @@ Document and text parser config. Pass `{ enabled: false }` to skip document inpu
     ::::
 
     ::::field{name="audio" type="AudioAttachmentOptions"}
-    Audio parser config. Pass `{ enabled: false }` to skip audio inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `allowedMimes`, `fetchTimeoutMs`, `concurrency`, `isLongAudioFile`. Audio is skipped when whisper.cpp is not configured; the turn never throws for it.
+    Audio parser config. Pass `{ enabled: false }` to skip audio inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `allowedMimes`, `fetchRemoteUrls`, `fetchTimeoutMs`, `concurrency`, `isLongAudioFile`. Audio is skipped when whisper.cpp is not configured; the turn never throws for it.
     ::::
 
     ::::field{name="maxFiles" type="number"}

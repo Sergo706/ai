@@ -334,6 +334,40 @@ describe("parseAudioFiles over HTTP", () => {
     ]);
   });
 
+  it("does not fetch a remote URL when fetchRemoteUrls is false", async () => {
+    let requests = 0;
+    server = await startHttpServer((_req, res) => {
+      requests += 1;
+      res.writeHead(200, { "Content-Type": "audio/wav" });
+      res.end(WAV_BYTES);
+    });
+
+    const { results, errors } = await parseOnce(
+      [entry(`${server.url}/voice.wav`)],
+      { fetchRemoteUrls: false },
+    );
+
+    expect(results).toEqual([]);
+    expect(errors).toEqual([
+      { filename: "voice.wav", reason: "Remote audio fetching is disabled" },
+    ]);
+    expect(requests).toBe(0);
+  });
+
+  it("still processes data URIs when remote fetching is disabled", async () => {
+    const { errors } = await parseOnce(
+      [entry(toDataUri("image/png", PNG_BYTES))],
+      { fetchRemoteUrls: false },
+    );
+
+    expect(errors).toEqual([
+      {
+        filename: "audio_0_data_uri",
+        reason: "Unrecognized or non-audio binary format",
+      },
+    ]);
+  });
+
   it("rejects a non-2xx response", async () => {
     server = await startHttpServer((_req, res) => {
       res.writeHead(404).end("missing");

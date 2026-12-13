@@ -37,6 +37,7 @@ export interface ResolvedAudioAttachmentOptions {
   maxFiles: number;
   maxBytes?: number;
   allowedMimes?: readonly AllowedAudioMime[];
+  fetchRemoteUrls?: boolean;
   fetchTimeoutMs?: number;
   concurrency?: number;
   isLongAudioFile: boolean;
@@ -121,6 +122,9 @@ export function resolveAttachmentOptions(
     resolvedAudio.maxBytes = audio.maxBytes ?? globalMaxBytes;
     if (audio.allowedMimes !== undefined) {
       resolvedAudio.allowedMimes = audio.allowedMimes;
+    }
+    if (audio.fetchRemoteUrls !== undefined) {
+      resolvedAudio.fetchRemoteUrls = audio.fetchRemoteUrls;
     }
     if (audio.fetchTimeoutMs !== undefined) {
       resolvedAudio.fetchTimeoutMs = audio.fetchTimeoutMs;

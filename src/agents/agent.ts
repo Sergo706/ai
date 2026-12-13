@@ -127,6 +127,9 @@ export async function buildAgent<TMeta = unknown>(
         ...(attachmentOptions.audio.allowedMimes === undefined
           ? {}
           : { allowedMimes: attachmentOptions.audio.allowedMimes }),
+        ...(attachmentOptions.audio.fetchRemoteUrls === undefined
+          ? {}
+          : { fetchRemoteUrls: attachmentOptions.audio.fetchRemoteUrls }),
         ...(attachmentOptions.audio.fetchTimeoutMs === undefined
           ? {}
           : { fetchTimeoutMs: attachmentOptions.audio.fetchTimeoutMs }),

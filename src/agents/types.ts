@@ -293,6 +293,15 @@ export interface EnabledAudioAttachmentOptions {
    */
   maxBytes?: number;
   /**
+   * Fetch `http(s)://` audio URLs before transcribing.
+   *
+   * When `false`, a remote URL is rejected with a per-file error; pass the
+   * downloaded bytes instead.
+   *
+   * @default true
+   */
+  fetchRemoteUrls?: boolean;
+  /**
    * Accepted audio MIME types.
    *
    * @default `ALLOWED_AUDIO_MIMES` (mp3, wav, m4a, ogg)

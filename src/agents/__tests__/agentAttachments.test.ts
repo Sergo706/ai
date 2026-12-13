@@ -489,6 +489,36 @@ describe("buildAgent — universal attachments", () => {
     await agent.close();
   });
 
+  it("forwards audio fetch options", async () => {
+    const state = readWhisperConfig();
+    installWhisperConfig();
+
+    try {
+      const fake = streamFake([delta("ok", "stop")]);
+      useStream(fake);
+      const agent = await buildAgent({
+        ...baseConfig(),
+        attachments: {
+          audio: { enabled: true, fetchRemoteUrls: false },
+        },
+      });
+
+      await expect(
+        agent.complete({
+          message: "x",
+          userId: "u-audio-fetch",
+          files: [{ type: "audio", source: "https://example.com/call.wav" }],
+        }),
+      ).rejects.toThrow(
+        "Failed to parse 1 file(s): call.wav: Remote audio fetching is disabled",
+      );
+
+      await agent.close();
+    } finally {
+      restoreWhisperConfig(state);
+    }
+  });
+
   it("forwards allowedMimes to the audio parser", async () => {
     const state = readWhisperConfig();
     installWhisperConfig();

@@ -294,9 +294,10 @@ describeIfWhisper("[mcp] audio content blocks", () => {
   });
 
   itIfWhisper("transcribes an audio block into a transcript tag", async () => {
-    const output = await callTool([
-      { type: "audio", data: toBase64(speech), mimeType: "audio/wav" },
-    ]);
+    const output = await callTool(
+      [{ type: "audio", data: toBase64(speech), mimeType: "audio/wav" }],
+      { audio: { enabled: true, fetchRemoteUrls: false } },
+    );
 
     const text = String(output);
     expect(text.startsWith('<video_transcript name="audio">\n')).toBe(true);

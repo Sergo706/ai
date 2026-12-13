@@ -181,6 +181,16 @@ describe("parseFiles", () => {
     ]);
   });
 
+  it("forwards audio fetch options", async () => {
+    await expect(
+      parseFiles([{ type: "audio", source: "https://example.com/call.wav" }], {
+        audio: { fetchRemoteUrls: false },
+      }),
+    ).rejects.toThrow(
+      "Failed to parse 1 file(s): call.wav: Remote audio fetching is disabled",
+    );
+  });
+
   it("aggregates image errors into one thrown message", async () => {
     await expect(
       parseFiles([
