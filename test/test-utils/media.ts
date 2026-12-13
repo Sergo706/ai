@@ -48,7 +48,6 @@ export function makeFile(name: string, type: string, data: FileData): File {
   return new File([part], name, { type });
 }
 
-
 export function toDataUri(mimeType: string, data: Uint8Array): string {
   return `data:${mimeType};base64,${Buffer.from(data).toString("base64")}`;
 }

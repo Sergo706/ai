@@ -1,12 +1,14 @@
 import { Buffer, File } from "node:buffer";
 import { describe, expect, it } from "vitest";
 
-import {
-  parseImagesToB64,
-  UNIVERSAL_LLM_IMAGE_MIMES,
-} from "../imageTypeTob64";
+import { parseImagesToB64, UNIVERSAL_LLM_IMAGE_MIMES } from "../imageTypeTob64";
 import { startHttpServer } from "~~/test/test-utils/httpServer";
-import { GIF_BYTES, JPEG_BYTES, PNG_BYTES, WEBP_BYTES } from "~~/test/test-utils/media";
+import {
+  GIF_BYTES,
+  JPEG_BYTES,
+  PNG_BYTES,
+  WEBP_BYTES,
+} from "~~/test/test-utils/media";
 
 const EXT: Record<string, string> = {
   "image/png": "png",
@@ -48,16 +50,24 @@ const MAGIC_CASES: readonly (readonly [string, Buffer, string])[] = [
   ["jxl-codestream", Buffer.from([0xff, 0x0a]), "image/jxl"],
   [
     "jxl-container",
-    Buffer.from([0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a]),
+    Buffer.from([
+      0x00, 0x00, 0x00, 0x0c, 0x4a, 0x58, 0x4c, 0x20, 0x0d, 0x0a, 0x87, 0x0a,
+    ]),
     "image/jxl",
   ],
   ["jp2-codestream", Buffer.from([0xff, 0x4f, 0xff, 0x51]), "image/jp2"],
   [
     "jp2-box",
-    Buffer.from([0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00]),
+    Buffer.from([
+      0x00, 0x00, 0x00, 0x0c, 0x6a, 0x50, 0x20, 0x20, 0x00, 0x00, 0x00, 0x00,
+    ]),
     "image/jp2",
   ],
-  ["svg", Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'), "image/svg+xml"],
+  [
+    "svg",
+    Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>'),
+    "image/svg+xml",
+  ],
   ["svg-xml", Buffer.from('<?xml version="1.0"?><svg></svg>'), "image/svg+xml"],
   ["svg-bom", Buffer.from("\uFEFF<svg></svg>"), "image/svg+xml"],
   ["avif", ftyp("avif"), "image/avif"],
@@ -124,7 +134,9 @@ describe("parseImagesToB64", () => {
   });
 
   it("reports a data URI without a comma", async () => {
-    const { results, errors } = await parseImagesToB64(["data:image/png;base64"]);
+    const { results, errors } = await parseImagesToB64([
+      "data:image/png;base64",
+    ]);
 
     expect(results).toEqual([]);
     expect(errors).toEqual([
@@ -367,9 +379,9 @@ describe("parseImagesToB64", () => {
     it.each([0, -1, 1.5, Number.NaN])(
       "rejects concurrency %s",
       async (concurrency) => {
-        await expect(
-          parseImagesToB64([], { concurrency }),
-        ).rejects.toThrow("concurrency must be a positive integer");
+        await expect(parseImagesToB64([], { concurrency })).rejects.toThrow(
+          "concurrency must be a positive integer",
+        );
       },
     );
 

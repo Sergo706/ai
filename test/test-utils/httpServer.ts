@@ -5,7 +5,6 @@ import {
 } from "node:http";
 import type { AddressInfo } from "node:net";
 
-
 export interface HttpServerHandle {
   /** Base URL, without a trailing slash. */
   url: string;

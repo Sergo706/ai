@@ -1,4 +1,3 @@
-
 /** OpenAI image `detail` hint. */
 export type ImageDetail = "auto" | "low" | "high";
 

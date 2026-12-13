@@ -10,7 +10,6 @@ import { getConfiguration } from "../../src/config/config";
 
 const execFileAsync = promisify(execFile);
 
-
 export const WHISPER_BIN =
   process.env.WHISPER_CPP_BIN ?? "/usr/local/bin/whisper-cli";
 
@@ -29,7 +28,6 @@ const isCi =
   ciValue !== "false" &&
   ciValue !== "0";
 
-
 export const whisperAvailable =
   !isCi &&
   existsSync(WHISPER_BIN) &&
@@ -38,7 +36,6 @@ export const whisperAvailable =
 
 type DescribeFn = (name: string, fn: () => void) => void;
 type ItFn = (name: string, fn: () => void | Promise<void>) => void;
-
 
 export const describeIfWhisper: DescribeFn = whisperAvailable
   ? describe
@@ -74,7 +71,6 @@ export function restoreWhisperConfig(state: WhisperConfigState): void {
   else extractor.whisperCppModelVadPath = state.vadModelPath;
 }
 
-
 export function installWhisperConfig(): void {
   const extractor = getConfiguration().extractor;
   if (!extractor) {
@@ -96,7 +92,6 @@ export function clearWhisperConfig(): void {
 }
 
 const speechCache = new Map<string, Buffer>();
-
 
 export async function makeSpeechWav(text: string): Promise<Buffer> {
   const cached = speechCache.get(text);

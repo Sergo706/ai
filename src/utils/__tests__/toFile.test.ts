@@ -44,11 +44,17 @@ describe("buffersToFiles", () => {
     );
 
     expect(files.map((file) => file.name)).toEqual(["first.txt", "file_1"]);
-    expect(files.map((file) => file.type)).toEqual(["text/plain", "text/plain"]);
+    expect(files.map((file) => file.type)).toEqual([
+      "text/plain",
+      "text/plain",
+    ]);
   });
 
   it("honours a custom default mime for every generated file", () => {
-    const files = buffersToFiles([Buffer.from("a"), Buffer.from("b")], "image/png");
+    const files = buffersToFiles(
+      [Buffer.from("a"), Buffer.from("b")],
+      "image/png",
+    );
 
     expect(files.map((file) => file.type)).toEqual(["image/png", "image/png"]);
   });
