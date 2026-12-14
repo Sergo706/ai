@@ -1,8 +1,16 @@
 import { describe, expect, it } from "vitest";
 import { deflateSync } from "node:zlib";
-import { PDFDocument } from "pdf-lib";
+import {
+  PDFArray,
+  PDFDict,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  PDFString,
+} from "pdf-lib";
 
 import * as pdfSurface from "../pdfManipulation";
+import { measureCodeBlock } from "../pdfManipulation/codeBlock";
 import { wrapTextLines } from "../pdfManipulation/wrapTextLines";
 
 const { createPdf, readPdf } = pdfSurface;
@@ -61,6 +69,11 @@ const ONE_PIXEL_JPEG_BASE64 =
   "/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0a" +
   "HBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAA" +
   "AAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AKp//2Q==";
+
+/** A deterministic measurer where every character is `width` points wide. */
+const perChar = (width: number) => ({
+  widthOfTextAtSize: (text: string) => text.length * width,
+});
 
 describe("createPdf", () => {
   it("creates a readable PDF with metadata and text", async () => {
@@ -395,6 +408,258 @@ describe("createPdf", () => {
     expect(result.warnings).toEqual([]);
   });
 
+  it("sizes a code block background from the wrapped lines", async () => {
+    const maxWidth = 220;
+    const padding = 10;
+    const size = 9;
+    const lineHeight = 13;
+    const y = 700;
+
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            {
+              type: "code",
+              x: 48,
+              y,
+              maxWidth,
+              size,
+              lineHeight,
+              backgroundPadding: padding,
+              backgroundColorRgb: [0.1, 0.12, 0.16],
+              text: "const a = 1;\nconst b = 2;\nconst c = 3;",
+            },
+          ],
+        },
+      ],
+    });
+
+    const text = await readPdf({ fileBuffer: result.buffer });
+    expect(text).toContain("const a = 1;");
+    expect(text).toContain("const b = 2;");
+    expect(text).toContain("const c = 3;");
+    expect(result.warnings).toEqual([]);
+
+    const block = measureCodeBlock(
+      {
+        x: 48,
+        y,
+        maxWidth,
+        size,
+        lineHeight,
+        backgroundPadding: padding,
+        text: "const a = 1;\nconst b = 2;\nconst c = 3;",
+      },
+      { regular: perChar(0), bold: perChar(0) },
+    );
+
+    expect(block.lines.map((line) => line.text)).toEqual([
+      "const a = 1;",
+      "const b = 2;",
+      "const c = 3;",
+    ]);
+    expect(block).toMatchObject({
+      x: 48,
+      width: maxWidth + padding * 2,
+      bottom: y - 2 * lineHeight - size * 0.25 - padding,
+      top: y + size * 0.75 + padding,
+      height: 2 * lineHeight + size + padding * 2,
+      size,
+      lineHeight,
+      padding,
+    });
+  });
+
+  it("preserves code indentation and blank lines when measuring", () => {
+    const block = measureCodeBlock(
+      {
+        x: 48,
+        y: 700,
+        maxWidth: 200,
+        size: 9,
+        lineHeight: 12,
+        backgroundPadding: 8,
+        text: "  const a = 1;\n\n    return a;",
+      },
+      { regular: perChar(0), bold: perChar(0) },
+    );
+
+    expect(block.lines.map((line) => line.text)).toEqual([
+      "  const a = 1;",
+      "",
+      "    return a;",
+    ]);
+  });
+
+  it("warns when a code block is drawn below the page", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            {
+              type: "code",
+              x: 48,
+              y: 50,
+              maxWidth: 400,
+              text: "one\ntwo\nthree\nfour\nfive\nsix",
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(result.warnings).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          page: 1,
+          kind: "out-of-bounds",
+          first: "six",
+          message: expect.stringContaining("bottom page edge"),
+        }),
+      ]),
+    );
+  });
+
+  it("warns when text is drawn past the page edge", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [{ type: "text", x: -20, y: 700, text: "Off-page" }],
+        },
+      ],
+    });
+
+    expect(result.warnings).toEqual([
+      expect.objectContaining({
+        page: 1,
+        kind: "out-of-bounds",
+        first: "Off-page",
+        message: "Text extends past the left page edge.",
+      }),
+    ]);
+  });
+
+  it("adds clickable link annotations for text, code segments, images and rectangles", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            {
+              type: "text",
+              x: 40,
+              y: 700,
+              size: 12,
+              text: "Docs",
+              link: "https://example.com/docs",
+            },
+            {
+              type: "code",
+              x: 40,
+              y: 620,
+              maxWidth: 300,
+              segments: [
+                { text: "see " },
+                {
+                  text: "docs",
+                  colorRgb: [0.2, 0.8, 1],
+                  link: "https://example.com/run",
+                },
+              ],
+            },
+            {
+              type: "image",
+              x: 400,
+              y: 620,
+              width: 16,
+              height: 16,
+              imageBase64: onePixelPng().toString("base64"),
+              imageType: "png",
+              link: "https://example.com/image",
+            },
+            {
+              type: "rectangle",
+              x: 40,
+              y: 540,
+              width: 120,
+              height: 24,
+              link: "https://example.com/box",
+            },
+          ],
+        },
+      ],
+    });
+
+    const doc = await PDFDocument.load(result.buffer);
+    const annots = doc.getPage(0).node.Annots();
+    if (!annots) throw new Error("Expected link annotations");
+    expect(annots.size()).toBe(4);
+
+    const urls: string[] = [];
+    const rects: number[][] = [];
+    for (let index = 0; index < annots.size(); index += 1) {
+      const annot = annots.lookup(index, PDFDict);
+      const action = annot.lookup(PDFName.of("A"), PDFDict);
+      urls.push(action.lookup(PDFName.of("URI"), PDFString).decodeText());
+
+      const rect = annot.lookup(PDFName.of("Rect"), PDFArray);
+      rects.push([0, 1, 2, 3].map((i) => rect.lookup(i, PDFNumber).asNumber()));
+    }
+
+    expect(urls).toEqual([
+      "https://example.com/docs",
+      "https://example.com/run",
+      "https://example.com/image",
+      "https://example.com/box",
+    ]);
+    expect(rects[0][0]).toBe(40);
+    expect(rects[0][1]).toBeCloseTo(697, 5);
+    expect(rects[0][2]).toBeGreaterThan(40);
+    expect(rects[0][3]).toBeCloseTo(709, 5);
+    expect(rects[1][0]).toBeGreaterThan(40);
+    expect(rects[1][1]).toBeLessThan(620);
+    expect(rects[2]).toEqual([400, 620, 416, 636]);
+    expect(rects[3]).toEqual([40, 540, 160, 564]);
+  });
+
+  it("adds one link annotation per wrapped text line", async () => {
+    const result = await createPdf({
+      pages: [
+        {
+          action: "add",
+          items: [
+            {
+              type: "text",
+              x: 40,
+              y: 700,
+              size: 12,
+              maxWidth: 60,
+              text: "Click here for the full documentation",
+              link: "https://example.com/docs",
+            },
+          ],
+        },
+      ],
+    });
+
+    const doc = await PDFDocument.load(result.buffer);
+    const annots = doc.getPage(0).node.Annots();
+    if (!annots) throw new Error("Expected link annotations");
+    expect(annots.size()).toBeGreaterThan(1);
+
+    for (let index = 0; index < annots.size(); index += 1) {
+      const annot = annots.lookup(index, PDFDict);
+      const action = annot.lookup(PDFName.of("A"), PDFDict);
+      expect(action.lookup(PDFName.of("URI"), PDFString).decodeText()).toBe(
+        "https://example.com/docs",
+      );
+    }
+  });
+
   it("rejects a table with no columns", async () => {
     await expect(
       createPdf({
@@ -545,10 +810,6 @@ describe("public surface", () => {
 });
 
 describe("wrapTextLines", () => {
-  const perChar = (width: number) => ({
-    widthOfTextAtSize: (text: string) => text.length * width,
-  });
-
   it("wraps words to the widest line that fits", () => {
     expect(wrapTextLines("one two three four", perChar(5), 10, 45)).toEqual([
       "one two",
@@ -575,6 +836,135 @@ describe("wrapTextLines", () => {
     expect(wrapTextLines("hello world", perChar(5), 10, 0)).toEqual([
       "hello world",
     ]);
+  });
+});
+
+describe("measureCodeBlock", () => {
+  const fonts = { regular: perChar(5), bold: perChar(6) };
+
+  it("lays out styled segments with colors, bold and links", () => {
+    const block = measureCodeBlock(
+      {
+        x: 48,
+        y: 700,
+        maxWidth: 400,
+        size: 9,
+        lineHeight: 12,
+        backgroundPadding: 8,
+        segments: [
+          { text: "const ", colorRgb: [1, 0, 0] },
+          {
+            text: "answer",
+            colorRgb: [0, 1, 0],
+            bold: true,
+            link: "https://example.com/answer",
+          },
+          { text: " = 42;", colorRgb: [0, 0, 1] },
+        ],
+      },
+      fonts,
+    );
+
+    expect(block.lines).toHaveLength(1);
+    expect(block.lines[0].text).toBe("const answer = 42;");
+    expect(block.lines[0].segments).toEqual([
+      {
+        text: "const ",
+        width: 30,
+        colorRgb: [1, 0, 0],
+        bold: false,
+        link: undefined,
+      },
+      {
+        text: "answer",
+        width: 36,
+        colorRgb: [0, 1, 0],
+        bold: true,
+        link: "https://example.com/answer",
+      },
+      {
+        text: " = 42;",
+        width: 30,
+        colorRgb: [0, 0, 1],
+        bold: false,
+        link: undefined,
+      },
+    ]);
+  });
+
+  it("wraps segments at maxWidth without dropping characters", () => {
+    const block = measureCodeBlock(
+      {
+        x: 0,
+        y: 0,
+        maxWidth: 30,
+        size: 10,
+        segments: [{ text: "abcdef" }, { text: "ghij", bold: true }],
+      },
+      fonts,
+    );
+
+    expect(block.lines.map((line) => line.text)).toEqual(["abcdef", "ghij"]);
+    expect(block.lines[0].segments).toEqual([
+      {
+        text: "abcdef",
+        width: 30,
+        colorRgb: undefined,
+        bold: false,
+        link: undefined,
+      },
+    ]);
+    expect(block.lines[1].segments).toEqual([
+      {
+        text: "ghij",
+        width: 24,
+        colorRgb: undefined,
+        bold: true,
+        link: undefined,
+      },
+    ]);
+  });
+
+  it("preserves indentation, repeated spaces and blank lines", () => {
+    const block = measureCodeBlock(
+      {
+        x: 0,
+        y: 0,
+        maxWidth: 200,
+        text: "  const  a = 1;\n\n    return  a;",
+      },
+      { regular: perChar(0), bold: perChar(0) },
+    );
+
+    expect(block.lines.map((line) => line.text)).toEqual([
+      "  const  a = 1;",
+      "",
+      "    return  a;",
+    ]);
+  });
+
+  it("uses segments instead of text when both are supplied", () => {
+    const block = measureCodeBlock(
+      {
+        x: 0,
+        y: 0,
+        maxWidth: 200,
+        text: "ignored",
+        segments: [{ text: "segment" }],
+      },
+      { regular: perChar(0), bold: perChar(0) },
+    );
+
+    expect(block.lines[0].text).toBe("segment");
+  });
+
+  it("requires maxWidth", () => {
+    expect(() =>
+      measureCodeBlock(
+        { x: 0, y: 0 },
+        { regular: perChar(0), bold: perChar(0) },
+      ),
+    ).toThrow("Invalid code item: maxWidth is required.");
   });
 });
 

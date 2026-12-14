@@ -3,14 +3,24 @@ import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getRoot, resolvePath } from "@riavzon/utils/server";
+import { measureCodeBlock } from "./codeBlock";
+import { drawCodeBlock, type CodeBlockDrawingContext } from "./drawCodeBlock";
+import { addLinkAnnotation } from "./link";
+import { codePaginationMargins, paginateCodeBlock } from "./paginateCodeBlock";
 import { fontkit, pdfLib } from "./peer";
 import {
+  findBoundsWarnings,
   findLayoutWarnings,
   measureTextBox,
   type MeasuredTextBox,
+  type PageSize,
 } from "./layoutWarnings";
-import { drawTable } from "./table";
-import type { CreateOrModifyPdfParams, CreatePdfResult } from "./types";
+import { drawTable, boldFontFor } from "./table";
+import type {
+  CreateOrModifyPdfParams,
+  CreatePdfResult,
+  PdfPageItem,
+} from "./types";
 import { wrapTextLines } from "./wrapTextLines";
 
 type PDFDocument = import("pdf-lib").PDFDocument;
@@ -44,7 +54,12 @@ function toExactBytes(bytes: Buffer): Uint8Array {
 export async function createPdf(
   params: CreateOrModifyPdfParams,
 ): Promise<CreatePdfResult> {
-  const { PDFDocument: PdfDocument, StandardFonts, rgb } = await pdfLib();
+  const {
+    PDFDocument: PdfDocument,
+    StandardFonts,
+    PDFString,
+    rgb,
+  } = await pdfLib();
   const fontkitModule = await fontkit();
 
   let pdfDoc: PDFDocument;
@@ -91,6 +106,8 @@ export async function createPdf(
   }
 
   const boxes: MeasuredTextBox[] = [];
+  const pageSizes = new Map<number, PageSize>();
+  const codeDrawing: CodeBlockDrawingContext = { fonts, boxes, rgb, PDFString };
 
   for (const pageDef of params.pages) {
     let page;
@@ -115,6 +132,8 @@ export async function createPdf(
       pageDef.action === "add"
         ? pdfDoc.getPageCount()
         : (pageDef.pageIndex ?? 0) + 1;
+
+    pageSizes.set(pageNumber, page.getSize());
 
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
     if (!pageDef.items) continue;
@@ -151,18 +170,78 @@ export async function createPdf(
           });
 
           if (line.length > 0) {
-            boxes.push(
-              measureTextBox(
-                pageNumber,
-                line,
-                item.x,
-                y,
-                font.widthOfTextAtSize(line, size),
-                size,
-              ),
+            const box = measureTextBox(
+              pageNumber,
+              line,
+              item.x,
+              y,
+              font.widthOfTextAtSize(line, size),
+              size,
             );
+            boxes.push(box);
+            if (item.link) {
+              addLinkAnnotation(
+                page,
+                item.link,
+                [box.left, box.bottom, box.right, box.top],
+                PDFString,
+              );
+            }
           }
         });
+      } else if (
+        item.type === "code" &&
+        (item.text !== undefined || item.segments !== undefined)
+      ) {
+        const margins = codePaginationMargins(params.paginateCode);
+
+        if (margins) {
+          const fontName = item.font ?? "Courier";
+          const codeFonts = {
+            regular: fonts[fontName],
+            bold: fonts[boldFontFor(fontName)],
+          };
+          const { width, height } = page.getSize();
+          const block = measureCodeBlock(item, codeFonts);
+          const paginated = paginateCodeBlock({
+            item,
+            fonts: codeFonts,
+            firstPageHeight: block.top - margins.bottomMargin,
+            pageHeight: height - margins.topMargin - margins.bottomMargin,
+          });
+
+          if (paginated.chunks.length > 1 || paginated.startOnNewPage) {
+            const continuationBaseline =
+              height - margins.topMargin - block.size * 0.75 - block.padding;
+
+            paginated.chunks.forEach((chunk, index) => {
+              const chunkItem: PdfPageItem = {
+                ...item,
+                segments: chunk.segments,
+              };
+
+              if (index === 0 && !paginated.startOnNewPage) {
+                drawCodeBlock(page, pageNumber, chunkItem, item.y, codeDrawing);
+                return;
+              }
+
+              const continuation = pdfDoc.addPage([width, height]);
+              const continuationNumber = pdfDoc.getPageCount();
+              pageSizes.set(continuationNumber, continuation.getSize());
+              drawCodeBlock(
+                continuation,
+                continuationNumber,
+                chunkItem,
+                continuationBaseline,
+                codeDrawing,
+              );
+            });
+
+            continue;
+          }
+        }
+
+        drawCodeBlock(page, pageNumber, item, item.y, codeDrawing);
       } else if (item.type === "table") {
         drawTable({
           page,
@@ -190,6 +269,14 @@ export async function createPdf(
           width: item.width,
           height: item.height,
         });
+        if (item.link) {
+          addLinkAnnotation(
+            page,
+            item.link,
+            [item.x, item.y, item.x + item.width, item.y + item.height],
+            PDFString,
+          );
+        }
       } else if (item.type === "rectangle" && item.width && item.height) {
         page.drawRectangle({
           x: item.x,
@@ -200,6 +287,14 @@ export async function createPdf(
           borderColor,
           borderWidth: item.borderWidth,
         });
+        if (item.link) {
+          addLinkAnnotation(
+            page,
+            item.link,
+            [item.x, item.y, item.x + item.width, item.y + item.height],
+            PDFString,
+          );
+        }
       } else if (item.type === "svgPath" && item.path) {
         page.moveTo(item.x, item.y);
         page.drawSvgPath(item.path, {
@@ -212,7 +307,10 @@ export async function createPdf(
     }
   }
 
-  const warnings = findLayoutWarnings(boxes);
+  const warnings = [
+    ...findLayoutWarnings(boxes),
+    ...findBoundsWarnings(boxes, pageSizes),
+  ];
   const pdfBytes = await pdfDoc.save();
   const buffer = Buffer.from(pdfBytes);
   return {

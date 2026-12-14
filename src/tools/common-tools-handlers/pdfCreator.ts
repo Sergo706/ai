@@ -55,7 +55,7 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
             success: true,
             message:
               warnings.length > 0
-                ? "PDF created, but some text boxes overlap. See warnings and fix the layout before sharing it."
+                ? "PDF created with layout warnings. See `warnings` and fix the layout before sharing it."
                 : "PDF created successfully.",
             filename: existing.filename,
             downloadUrl: `${basePath}/${fileId}`,
@@ -88,7 +88,7 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
         success: true,
         message:
           result.warnings.length > 0
-            ? "PDF created, but some text boxes overlap. See warnings and fix the layout before sharing it."
+            ? "PDF created with layout warnings. See `warnings` and fix the layout before sharing it."
             : "PDF created successfully.",
         filename,
         downloadUrl: `${basePath}/${fileId}`,

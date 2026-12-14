@@ -201,6 +201,49 @@ describe("pdfCreator", () => {
     expect(ttl).toBeLessThanOrEqual(86_400);
   });
 
+  it("paginates a long code block instead of shipping clipped pages", async () => {
+    const longCode = Array.from(
+      { length: 120 },
+      (_, index) => "line" + String(index).padStart(3, "0"),
+    ).join("\n");
+
+    const result = (await mod.pdf.pdfCreator()(
+      {
+        filename: "long-code.pdf",
+        pages: [
+          {
+            action: "add",
+            items: [
+              { type: "code", x: 48, y: 700, maxWidth: 400, text: longCode },
+            ],
+          },
+        ],
+      },
+      ctx,
+    )) as { success: boolean; warnings: unknown[]; downloadUrl: string };
+
+    expect(result.success).toBe(true);
+
+    expect(result.warnings).toEqual([]);
+
+    const stored = JSON.parse(
+      await readWritten(
+        "file:" + result.downloadUrl.slice("/api/files/".length),
+      ),
+    ) as { base64Data: string };
+    const buffer = Buffer.from(stored.base64Data, "base64");
+
+    const { PDFDocument } = await import("pdf-lib");
+    const doc = await PDFDocument.load(buffer);
+    expect(doc.getPageCount()).toBe(3);
+
+    const { readPdf } = await import("~/utils/pdfManipulation");
+    const text = await readPdf({ fileBuffer: buffer });
+    expect(text.split("--- Page 2 ---")[0]).not.toContain("line053");
+    expect(text).toContain("--- Page 2 ---\nline053");
+    expect(text).toContain("--- Page 3 ---\nline112");
+  });
+
   it("serves the cached document on a second identical call", async () => {
     const first = (await mod.pdf.pdfCreator()(ONE_PAGE, ctx)) as {
       downloadUrl: string;

@@ -81,3 +81,48 @@ export function findLayoutWarnings(
 
   return warnings;
 }
+
+/** The visible page rectangle used for bounds checks. */
+export interface PageSize {
+  width: number;
+  height: number;
+}
+
+/**
+ * Find text lines that were drawn outside the page.
+ *
+ * A text line can be complete in the PDF content stream, and still invisible in
+ * a viewer, when it is positioned past an edge. This is what makes clipped code
+ * blocks slip through an overlap-only check: the line itself collides with
+ * nothing, but it sits outside the page or outside its background rectangle.
+ */
+export function findBoundsWarnings(
+  boxes: readonly MeasuredTextBox[],
+  pageSizes: ReadonlyMap<number, PageSize>,
+): PdfLayoutWarning[] {
+  const warnings: PdfLayoutWarning[] = [];
+
+  for (const box of boxes) {
+    const size = pageSizes.get(box.page);
+    if (!size) continue;
+
+    const edges: string[] = [];
+    if (box.left < 0) edges.push("left");
+    if (box.right > size.width) edges.push("right");
+    if (box.bottom < 0) edges.push("bottom");
+    if (box.top > size.height) edges.push("top");
+    if (edges.length === 0) continue;
+
+    warnings.push({
+      page: box.page,
+      kind: "out-of-bounds",
+      first: box.text,
+      second: "",
+      x: box.left,
+      y: box.baseline,
+      message: `Text extends past the ${edges.join(" and ")} page edge.`,
+    });
+  }
+
+  return warnings;
+}

@@ -8,11 +8,25 @@ const colorSchema = z
   ])
   .describe("RGB color as three numbers from 0 to 1: [red, green, blue].");
 
+const linkSchema = z
+  .string()
+  .regex(/^(https?:\/\/|mailto:)/i, "Use an absolute http(s) or mailto URL.")
+  .describe(
+    "Absolute URL (http, https or mailto) that makes the item clickable.",
+  );
+
+const codePaginationSchema = z
+  .boolean()
+  .default(true)
+  .describe(
+    "When true (default), a code block that is taller than the space left on its page continues on new pages instead of being clipped at the bottom page edge. Continuation keeps the same width, background, colors, styled segments and links. Set false to keep the whole code block on its original page.",
+  );
+
 const pdfItemSchema = z.object({
   type: z
-    .enum(["text", "image", "rectangle", "svgPath", "table"])
+    .enum(["text", "image", "rectangle", "svgPath", "table", "code"])
     .describe(
-      "Drawing operation to place on the page. Use 'table' for rows of aligned, automatically wrapped cells.",
+      "Drawing operation to place on the page. Use 'table' for rows of aligned, automatically wrapped cells. Use 'code' for code blocks; it measures the wrapped lines and draws a background that always contains them.",
     ),
   x: z
     .number()
@@ -23,29 +37,61 @@ const pdfItemSchema = z.object({
       "Vertical offset in points from the BOTTOM page edge (PDF coordinates). " +
         "For a top-down layout use y = pageHeight - topOffset. " +
         "For rectangles and images, y is the bottom edge and height extends upward. " +
+        "For text and code, y is the baseline of the first line. " +
         "For tables, y is the baseline of the first row and rows flow downward.",
     ),
   text: z
     .string()
     .optional()
-    .describe("Text to draw. Required when type is 'text'."),
+    .describe(
+      "Text to draw. Required when type is 'text' or 'code', unless a code item supplies segments.",
+    ),
+  segments: z
+    .array(
+      z.object({
+        text: z.string().describe("Token text. Newlines are allowed."),
+        colorRgb: colorSchema
+          .optional()
+          .describe(
+            "Text colour for this segment; falls back to the item's colorRgb.",
+          ),
+        bold: z
+          .boolean()
+          .optional()
+          .describe(
+            "Draw this segment with the bold counterpart of the code font (default false).",
+          ),
+        link: linkSchema
+          .optional()
+          .describe(
+            "Absolute URL that makes this segment clickable. One annotation is added per visual piece.",
+          ),
+      }),
+    )
+    .min(1)
+    .optional()
+    .describe(
+      "Styled tokens for a code block. When supplied, these replace text. The renderer lays them out, wraps them, and sizes the background from the resulting lines, so individual tokens can have their own colors and bold weight without manual x/y calculations.",
+    ),
   size: z
     .number()
     .optional()
-    .describe("Font size in points. Defaults to 12 for text and 9 for tables."),
+    .describe(
+      "Font size in points. Defaults to 12 for text, 9 for tables, and 9 for code.",
+    ),
   maxWidth: z
     .number()
     .positive()
     .optional()
     .describe(
-      "Maximum line width in points for text. The text is wrapped with the embedded font metrics; each wrapped line is drawn `lineHeight` points below the previous one (default 1.2 x size). Ignored for other item types. Leave vertical space for any extra lines.",
+      "Maximum line width in points for text and code. The text is wrapped with the embedded font metrics; each wrapped line is drawn `lineHeight` points below the previous one (default 1.2 x size for text, 1.35 x size for code). Required for code, because the background size is computed from the wrapped lines. Leave vertical space for any extra lines.",
     ),
   lineHeight: z
     .number()
     .positive()
     .optional()
     .describe(
-      "Baseline distance in points between wrapped lines of text or table cells (default 1.2 x size).",
+      "Baseline distance in points between wrapped lines of text, table cells, or code (defaults to 1.2 x size for text and tables, 1.35 x size for code).",
     ),
   font: z
     .enum([
@@ -58,9 +104,9 @@ const pdfItemSchema = z.object({
       "Courier",
       "CourierBold",
     ])
-    .default("DejaVu")
+    .optional()
     .describe(
-      "Font family. DejaVu and DejaVuBold cover non-Latin glyphs; the standard PDF fonts do not (default DejaVu).",
+      "Font family. Text and tables default to DejaVu; code defaults to Courier. DejaVu and DejaVuBold cover non-Latin glyphs; the standard PDF fonts do not.",
     ),
   imageBase64: z
     .string()
@@ -74,13 +120,13 @@ const pdfItemSchema = z.object({
     .number()
     .optional()
     .describe(
-      "Width in points for images and rectangles; ignored for text and svgPath.",
+      "Width in points for images and rectangles; ignored for text, code and svgPath.",
     ),
   height: z
     .number()
     .optional()
     .describe(
-      "Height in points for images and rectangles; ignored for text and svgPath.",
+      "Height in points for images and rectangles; ignored for text, code and svgPath.",
     ),
   path: z
     .string()
@@ -93,6 +139,23 @@ const pdfItemSchema = z.object({
     .optional()
     .describe("Scale factor applied to the SVG path (default 1)."),
   colorRgb: colorSchema.optional(),
+  backgroundColorRgb: colorSchema
+    .optional()
+    .describe(
+      "Background fill for a code block. Defaults to a dark slate. The block is drawn from the wrapped code lines and backgroundPadding, so every line stays inside it.",
+    ),
+  backgroundPadding: z
+    .number()
+    .min(0)
+    .optional()
+    .describe(
+      "Padding in points between code text and its background (default 8).",
+    ),
+  link: linkSchema
+    .optional()
+    .describe(
+      "Absolute URL (http, https or mailto) that makes this item clickable. Text gets one annotation per wrapped line; images, rectangles and code blocks get one covering their bounds. For code segments, set link on the segment instead.",
+    ),
   borderColorRgb: colorSchema.optional(),
   borderWidth: z
     .number()
@@ -171,6 +234,7 @@ export const pdfCreatorParams = z.object({
       "Base64 encoded existing PDF to modify. Leave empty to create a new PDF.",
     ),
   pages: z.array(pageSchema).describe("Pages to add or modify in the PDF"),
+  paginateCode: codePaginationSchema,
   metadata: z
     .object({
       title: z.string().optional().describe("Document title."),
