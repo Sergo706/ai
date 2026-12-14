@@ -1,7 +1,11 @@
 import type { PDFFont, PDFPage, PDFString, RGB } from "pdf-lib";
 import { measureCodeBlock } from "./codeBlock";
 import { addLinkAnnotation } from "./link";
-import { measureTextBox, type MeasuredTextBox } from "./layoutWarnings";
+import {
+  measureBoundsBox,
+  measureTextBox,
+  type MeasuredTextBox,
+} from "./layoutWarnings";
 import { boldFontFor } from "./table";
 import type { PdfFontName, PdfPageItem } from "./types";
 
@@ -55,6 +59,18 @@ export function drawCodeBlock(
         item.borderColorRgb[2],
       )
     : undefined;
+
+  boxes.push(
+    measureBoundsBox(
+      pageNumber,
+      "code block",
+      "code-background",
+      block.x,
+      block.bottom,
+      block.x + block.width,
+      block.top,
+    ),
+  );
 
   page.drawRectangle({
     x: block.x,

@@ -174,7 +174,9 @@ describe("pdfCreator", () => {
     };
 
     expect(result.success).toBe(true);
-    expect(result.message).toBe("PDF created successfully.");
+    expect(result.message).toBe(
+      "PDF created successfully. Download: " + result.downloadUrl,
+    );
     expect(result.filename).toBe("report.pdf");
     expect(result.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
     expect(result.sizeBytes).toBeGreaterThan(500);

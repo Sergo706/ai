@@ -166,7 +166,7 @@ describe("createPdf paginateCode", () => {
         {
           action: "add",
           dimensions: [400, 400],
-          items: [{ ...codeItem(lines), y: 360 }],
+          items: [{ ...codeItem(lines), y: 360, maxWidth: 330 }],
         },
       ],
     });
@@ -268,9 +268,6 @@ describe("createPdf paginateCode", () => {
       ],
     });
 
-    // The modified page is logical index 1 but physical page 4, after the two
-    // continuation pages. The warning proves the page number follows the
-    // physical document, not the logical index.
     expect(result.warnings).toEqual([
       { page: 4, first: "modified", second: "overlap", x: 60, y: 600 },
     ]);

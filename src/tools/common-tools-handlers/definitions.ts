@@ -99,7 +99,7 @@ const COMMON_TOOLS: readonly ChatCompletionTool[] = [
     function: {
       name: "calculator",
       description:
-        "Evaluate mathematical expressions. Use this for accurate calculations instead of guessing.",
+        "Evaluate mathematical expressions. CRITICAL: You are strictly prohibited from computing math internally. You MUST call this tool for ANY addition, subtraction, multiplication, division, percentage, or aggregation, no matter how simple.",
       parameters: z.toJSONSchema(
         z.object({
           expression: z
@@ -135,7 +135,7 @@ const COMMON_TOOLS: readonly ChatCompletionTool[] = [
     function: {
       name: "pdf_creator",
       description:
-        "Create a new PDF document or modify an existing one with extensive styling and customization. Supports adding pages, drawing text, images, rectangles, and SVG paths, as well as rendering multi-column tables and code blocks whose backgrounds automatically size to their wrapped lines. Long code blocks paginate by default—when a block exceeds the remaining space on a page, it continues onto new pages while preserving its width, background, colors, styled segments, and links (set paginateCode to false to keep a code block on its original page). Code blocks accept optional styled segments for per-token colors and bold weights, and text, images, rectangles, and code blocks can carry clickable link annotations. The result includes a warnings array if text boxes overlap or a line falls outside the page; if this array is non-empty, fix the layout and regenerate the document before sharing it.",
+        "Create a new PDF document or modify an existing one with extensive styling and customization. Supports adding pages, drawing text, images, rectangles, and SVG paths, as well as rendering multi-column tables and code blocks whose backgrounds automatically size to their wrapped lines. Long code blocks paginate by default—when a block exceeds the remaining space on a page, it continues onto new pages while preserving its width, background, colors, styled segments, and links (set paginateCode to false to keep a code block on its original page). Code blocks accept optional styled segments for per-token colors and bold weights, and text, images, rectangles, and code blocks can carry clickable link annotations. The result includes a warnings array if boxes overlap (text, code panels, tables, images, rectangles) or a line falls outside the page; if this array is non-empty, fix the layout and regenerate the document before sharing it. The response also includes a downloadUrl: give the user that exact link verbatim in your final answer, never the filename or a guessed URL. If you draw page numbers or a table of contents yourself, set paginateCode to false and split long code blocks manually; automatic continuation pages shift the physical page count.",
       parameters: z.toJSONSchema(pdfCreatorParams, { io: "input" }),
     },
   },

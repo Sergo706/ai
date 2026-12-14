@@ -50,15 +50,16 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
             warnings?: PdfLayoutWarning[];
           };
           const warnings = existing.warnings ?? [];
+          const downloadUrl = `${basePath}/${fileId}`;
 
           return {
             success: true,
             message:
               warnings.length > 0
-                ? "PDF created with layout warnings. See `warnings` and fix the layout before sharing it."
-                : "PDF created successfully.",
+                ? `PDF created with layout warnings. See \`warnings\` and fix the layout before sharing it. Download: ${downloadUrl}`
+                : `PDF created successfully. Download: ${downloadUrl}`,
             filename: existing.filename,
-            downloadUrl: `${basePath}/${fileId}`,
+            downloadUrl,
             sizeBytes:
               existing.sizeBytes ??
               Buffer.byteLength(existing.base64Data, "base64"),
@@ -71,6 +72,7 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
 
       const result: CreatePdfResult = await createPdf(parse.data);
       const filename = result.filename ?? "document.pdf";
+      const downloadUrl = `${basePath}/${fileId}`;
 
       await cacheSet(
         cacheKey,
@@ -88,10 +90,10 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
         success: true,
         message:
           result.warnings.length > 0
-            ? "PDF created with layout warnings. See `warnings` and fix the layout before sharing it."
-            : "PDF created successfully.",
+            ? `PDF created with layout warnings. See \`warnings\` and fix the layout before sharing it. Download: ${downloadUrl}`
+            : `PDF created successfully. Download: ${downloadUrl}`,
         filename,
-        downloadUrl: `${basePath}/${fileId}`,
+        downloadUrl,
         sizeBytes: result.buffer.length,
         warnings: result.warnings,
       };

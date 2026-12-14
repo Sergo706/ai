@@ -1,5 +1,9 @@
 import type { PdfLayoutWarning } from "./types";
 
+export type MeasuredBoxKind =
+  "text" | "image" | "rectangle-border" | "rectangle-fill" | "code-background";
+
+/** A measured box used for overlap and bounds checks. */
 export interface MeasuredTextBox {
   page: number;
   text: string;
@@ -9,7 +13,8 @@ export interface MeasuredTextBox {
   top: number;
   bottom: number;
   /** What produced the box; omitted means a text line. */
-  kind?: "text" | "image" | "rectangle-border";
+  kind?: MeasuredBoxKind;
+  order?: number;
 }
 
 /**
@@ -38,8 +43,8 @@ export function measureTextBox(
 }
 
 /**
- * Measure a non-text drawing (an image or a rectangle border) for overlap and
- * bounds checks.
+ * Measure a non-text drawing (an image, a rectangle fill or border, or a code
+ * block panel) for overlap and bounds checks.
  *
  * These bounds are exact rather than glyph approximations. They have no
  * baseline, so `baseline` is the bottom edge and is only used as the reported
@@ -56,7 +61,7 @@ export function measureTextBox(
 export function measureBoundsBox(
   page: number,
   label: string,
-  kind: "image" | "rectangle-border",
+  kind: "image" | "rectangle-border" | "rectangle-fill" | "code-background",
   left: number,
   bottom: number,
   right: number,
@@ -74,11 +79,25 @@ export function measureBoundsBox(
   };
 }
 
+/** True when `inner` sits inside `outer` (with a half-point tolerance). */
+function contains(outer: MeasuredTextBox, inner: MeasuredTextBox): boolean {
+  return (
+    inner.left >= outer.left - 0.5 &&
+    inner.right <= outer.right + 0.5 &&
+    inner.bottom >= outer.bottom - 0.5 &&
+    inner.top <= outer.top + 0.5
+  );
+}
+
 /**
  * Find boxes that overlap on the same page.
  *
- * Boxes on different pages never conflict. A tiny tolerance keeps letters
- * that merely touch from being reported as an overlap.
+ * Boxes on different pages never conflict. Boxes from the same drawing item (a
+ * code panel and its lines, a rectangle fill and its border, the cells of one
+ * table) never warn against each other. A filled rectangle drawn before
+ * another box and fully containing it is treated as a background; a partial
+ * overlap, or a fill drawn later, warns. A code panel is measured as a box too,
+ * so text that runs under or over it warns even when it misses the code lines.
  */
 export function findLayoutWarnings(
   boxes: readonly MeasuredTextBox[],
@@ -97,6 +116,15 @@ export function findLayoutWarnings(
       for (let j = i + 1; j < pageBoxes.length; j += 1) {
         const first = pageBoxes[i];
         const second = pageBoxes[j];
+
+        if (
+          first.order !== undefined &&
+          second.order !== undefined &&
+          first.order === second.order
+        ) {
+          continue;
+        }
+
         const horizontal =
           Math.min(first.right, second.right) -
           Math.max(first.left, second.left);
@@ -104,15 +132,30 @@ export function findLayoutWarnings(
           Math.min(first.top, second.top) -
           Math.max(first.bottom, second.bottom);
 
-        if (horizontal > 0.5 && vertical > 0.5) {
-          warnings.push({
-            page,
-            first: first.text,
-            second: second.text,
-            x: Math.max(first.left, second.left),
-            y: first.baseline,
-          });
+        if (horizontal <= 0.5 || vertical <= 0.5) continue;
+
+        const firstFill = first.kind === "rectangle-fill";
+        const secondFill = second.kind === "rectangle-fill";
+
+        if (firstFill || secondFill) {
+          const fill = firstFill ? first : second;
+          const other = firstFill ? second : first;
+
+   
+          if (other.kind === "rectangle-fill") continue;
+    
+          if ((fill.order ?? 0) < (other.order ?? 0) && contains(fill, other)) {
+            continue;
+          }
         }
+
+        warnings.push({
+          page,
+          first: first.text,
+          second: second.text,
+          x: Math.max(first.left, second.left),
+          y: first.baseline,
+        });
       }
     }
   }
@@ -156,7 +199,11 @@ export function findBoundsWarnings(
         ? "Image"
         : box.kind === "rectangle-border"
           ? "Rectangle border"
-          : "Text";
+          : box.kind === "rectangle-fill"
+            ? "Rectangle"
+            : box.kind === "code-background"
+              ? "Code block"
+              : "Text";
 
     warnings.push({
       page: box.page,

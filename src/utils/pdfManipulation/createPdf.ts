@@ -110,6 +110,7 @@ export async function createPdf(
   const pageSizes = new Map<number, PageSize>();
   const codeDrawing: CodeBlockDrawingContext = { fonts, boxes, rgb, PDFString };
   const logicalPages = [...pdfDoc.getPages()];
+  let nextBoxOrder = 0;
 
   for (const pageDef of params.pages) {
     let page;
@@ -138,6 +139,9 @@ export async function createPdf(
     if (!pageDef.items) continue;
 
     for (const item of pageDef.items) {
+      const boxStart = boxes.length;
+      const drawOrder = nextBoxOrder;
+      nextBoxOrder += 1;
       const color = item.colorRgb
         ? rgb(item.colorRgb[0], item.colorRgb[1], item.colorRgb[2])
         : undefined;
@@ -193,6 +197,7 @@ export async function createPdf(
         (item.text !== undefined || item.segments !== undefined)
       ) {
         const margins = codePaginationMargins(params.paginateCode);
+        let drawnOnNewPages = false;
 
         if (margins) {
           const fontName = item.font ?? "Courier";
@@ -236,11 +241,13 @@ export async function createPdf(
               );
             });
 
-            continue;
+            drawnOnNewPages = true;
           }
         }
 
-        drawCodeBlock(page, pageNumber, item, item.y, codeDrawing);
+        if (!drawnOnNewPages) {
+          drawCodeBlock(page, pageNumber, item, item.y, codeDrawing);
+        }
       } else if (item.type === "table") {
         drawTable({
           page,
@@ -297,6 +304,20 @@ export async function createPdf(
           borderColor,
           borderWidth: item.borderWidth,
         });
+
+        if (color !== undefined) {
+          boxes.push(
+            measureBoundsBox(
+              pageNumber,
+              "rectangle",
+              "rectangle-fill",
+              item.x,
+              item.y,
+              item.x + item.width,
+              item.y + item.height,
+            ),
+          );
+        }
 
         const hasBorder =
           (color !== undefined && (item.borderWidth ?? 0) > 0) ||
@@ -355,6 +376,10 @@ export async function createPdf(
           borderColor,
           borderWidth: item.borderWidth,
         });
+      }
+
+      for (let index = boxStart; index < boxes.length; index += 1) {
+        boxes[index].order = drawOrder;
       }
     }
   }

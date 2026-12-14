@@ -19,7 +19,7 @@ const codePaginationSchema = z
   .boolean()
   .default(true)
   .describe(
-    "When true (default), a code block that is taller than the space left on its page continues on new pages instead of being clipped at the bottom page edge. Continuation keeps the same width, background, colors, styled segments and links. Set false to keep the whole code block on its original page.",
+    "When true (default), a code block that is taller than the space left on its page continues on new pages instead of being clipped at the bottom page edge. Continuation keeps the same width, background, colors, styled segments and links. Set false to keep the whole code block on its original page. Continuation adds pages to the document, so manual page numbers and tables of contents must account for the shift.",
   );
 
 const pdfItemSchema = z.object({
