@@ -37,7 +37,9 @@ export function createStyledSpreadsheet(
     }
 
     try {
-      const fileId = generateB64Hash(`spreadsheet:${JSON.stringify(parse.data)}`);
+      const fileId = generateB64Hash(
+        `spreadsheet:${JSON.stringify(parse.data)}`,
+      );
       const cacheKey = fileKey(fileId);
       const existingRaw = await cacheGet<string>(cacheKey);
       if (existingRaw) {
