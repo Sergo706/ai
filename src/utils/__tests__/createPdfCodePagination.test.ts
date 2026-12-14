@@ -29,6 +29,7 @@ describe("createPdf paginateCode", () => {
     });
 
     expect(result.warnings).toEqual([]);
+    expect(result.pageCount).toBe(3);
 
     const doc = await PDFDocument.load(result.buffer);
     expect(doc.getPageCount()).toBe(3);
@@ -245,6 +246,7 @@ describe("createPdf paginateCode", () => {
 
     const doc = await PDFDocument.load(result.buffer);
     expect(doc.getPageCount()).toBe(1);
+    expect(result.pageCount).toBe(1);
   });
 
   it("keeps logical page indices stable when continuation pages are inserted", async () => {

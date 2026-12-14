@@ -48,11 +48,12 @@ export function createStyledSpreadsheet(
             sizeBytes?: number;
           };
           log.debug({ fileId }, "Spreadsheet cache HIT");
+          const downloadUrl = `${basePath}/${fileId}`;
           return {
             success: true,
-            message: "Spreadsheet created successfully.",
+            message: `Spreadsheet created successfully. Download: ${downloadUrl}`,
             filename: existing.filename,
-            downloadUrl: `${basePath}/${fileId}`,
+            downloadUrl,
             sizeBytes:
               existing.sizeBytes ??
               Buffer.byteLength(existing.base64Data, "base64"),
@@ -74,6 +75,7 @@ export function createStyledSpreadsheet(
       const filename =
         result.filename ??
         (result.format === "csv" ? "data.csv" : "spreadsheet.xlsx");
+      const downloadUrl = `${basePath}/${fileId}`;
 
       await cacheSet(
         cacheKey,
@@ -88,9 +90,9 @@ export function createStyledSpreadsheet(
 
       return {
         success: true,
-        message: "Spreadsheet created successfully.",
+        message: `Spreadsheet created successfully. Download: ${downloadUrl}`,
         filename,
-        downloadUrl: `${basePath}/${fileId}`,
+        downloadUrl,
         sizeBytes: result.buffer.length,
       };
     } catch (err) {

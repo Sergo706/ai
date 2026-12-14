@@ -388,6 +388,7 @@ export async function createPdf(
     ...findLayoutWarnings(boxes),
     ...findBoundsWarnings(boxes, pageSizes),
   ];
+  const pageCount = pdfDoc.getPageCount();
   const pdfBytes = await pdfDoc.save();
   const buffer = Buffer.from(pdfBytes);
   return {
@@ -396,5 +397,6 @@ export async function createPdf(
     mimeType: "application/pdf",
     base64Data: buffer.toString("base64"),
     warnings,
+    pageCount,
   };
 }

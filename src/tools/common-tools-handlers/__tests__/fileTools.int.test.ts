@@ -170,13 +170,15 @@ describe("pdfCreator", () => {
       message: string;
       filename: string;
       downloadUrl: string;
+      pageCount: number;
       sizeBytes: number;
     };
 
     expect(result.success).toBe(true);
     expect(result.message).toBe(
-      "PDF created successfully. Download: " + result.downloadUrl,
+      "PDF created successfully. 1 page. Download: " + result.downloadUrl,
     );
+    expect(result.pageCount).toBe(1);
     expect(result.filename).toBe("report.pdf");
     expect(result.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
     expect(result.sizeBytes).toBeGreaterThan(500);
@@ -222,9 +224,15 @@ describe("pdfCreator", () => {
         ],
       },
       ctx,
-    )) as { success: boolean; warnings: unknown[]; downloadUrl: string };
+    )) as {
+      success: boolean;
+      warnings: unknown[];
+      downloadUrl: string;
+      pageCount: number;
+    };
 
     expect(result.success).toBe(true);
+    expect(result.pageCount).toBe(3);
 
     expect(result.warnings).toEqual([]);
 
@@ -395,7 +403,9 @@ describe("createStyledSpreadsheet", () => {
     };
 
     expect(result.success).toBe(true);
-    expect(result.message).toBe("Spreadsheet created successfully.");
+    expect(result.message).toBe(
+      "Spreadsheet created successfully. Download: " + result.downloadUrl,
+    );
     // No filename was given and the format defaults to xlsx.
     expect(result.filename).toBe("spreadsheet.xlsx");
     expect(result.sizeBytes).toBeGreaterThan(1_000);

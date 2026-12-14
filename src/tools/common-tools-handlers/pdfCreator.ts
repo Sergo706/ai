@@ -15,6 +15,12 @@ const AGENT_GENERATED_FILE_TTL = envInt("AGENT_GENERATED_FILE_TTL", 86_400, {
   min: 0,
 });
 
+/** Human-readable page count for the tool message. */
+function pageCountLabel(pageCount: number | undefined): string {
+  if (pageCount === undefined) return "";
+  return ` ${String(pageCount)} page${pageCount === 1 ? "" : "s"}.`;
+}
+
 /**
  * Render markdown into a downloadable PDF.
  *
@@ -48,18 +54,21 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
             filename: string;
             sizeBytes?: number;
             warnings?: PdfLayoutWarning[];
+            pageCount?: number;
           };
           const warnings = existing.warnings ?? [];
           const downloadUrl = `${basePath}/${fileId}`;
+          const pageLabel = pageCountLabel(existing.pageCount);
 
           return {
             success: true,
             message:
               warnings.length > 0
-                ? `PDF created with layout warnings. See \`warnings\` and fix the layout before sharing it. Download: ${downloadUrl}`
-                : `PDF created successfully. Download: ${downloadUrl}`,
+                ? `PDF created with layout warnings. See \`warnings\` and fix the layout before sharing it.${pageLabel} Download: ${downloadUrl}`
+                : `PDF created successfully.${pageLabel} Download: ${downloadUrl}`,
             filename: existing.filename,
             downloadUrl,
+            pageCount: existing.pageCount,
             sizeBytes:
               existing.sizeBytes ??
               Buffer.byteLength(existing.base64Data, "base64"),
@@ -73,6 +82,7 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
       const result: CreatePdfResult = await createPdf(parse.data);
       const filename = result.filename ?? "document.pdf";
       const downloadUrl = `${basePath}/${fileId}`;
+      const pageLabel = pageCountLabel(result.pageCount);
 
       await cacheSet(
         cacheKey,
@@ -82,6 +92,7 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
           filename: filename,
           sizeBytes: result.buffer.length,
           warnings: result.warnings,
+          pageCount: result.pageCount,
         }),
         AGENT_GENERATED_FILE_TTL * 1000,
       );
@@ -90,10 +101,11 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
         success: true,
         message:
           result.warnings.length > 0
-            ? `PDF created with layout warnings. See \`warnings\` and fix the layout before sharing it. Download: ${downloadUrl}`
-            : `PDF created successfully. Download: ${downloadUrl}`,
+            ? `PDF created with layout warnings. See \`warnings\` and fix the layout before sharing it.${pageLabel} Download: ${downloadUrl}`
+            : `PDF created successfully.${pageLabel} Download: ${downloadUrl}`,
         filename,
         downloadUrl,
+        pageCount: result.pageCount,
         sizeBytes: result.buffer.length,
         warnings: result.warnings,
       };

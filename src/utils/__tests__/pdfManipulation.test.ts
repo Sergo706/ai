@@ -96,6 +96,7 @@ describe("createPdf", () => {
 
     expect(result.filename).toBe("hello.pdf");
     expect(result.mimeType).toBe("application/pdf");
+    expect(result.pageCount).toBe(1);
     expect(result.buffer.subarray(0, 5).toString("latin1")).toBe("%PDF-");
     expect(result.base64Data).toBe(result.buffer.toString("base64"));
 

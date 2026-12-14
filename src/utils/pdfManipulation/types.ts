@@ -78,6 +78,8 @@ export interface CreatePdfResult {
   base64Data: string;
   /** Measured layout problems (overlaps and out-of-bounds text). */
   warnings: PdfLayoutWarning[];
+  /** Final number of pages in the document, including continuation pages. */
+  pageCount: number;
 }
 
 /** Arguments for {@link readPdf}. */
