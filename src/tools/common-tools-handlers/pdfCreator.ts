@@ -2,7 +2,7 @@ import { cacheGet, cacheSet, getConfiguration } from "../../config/config";
 import { ToolHandler } from "../../types/ToolExecutionTypes";
 import { toolError } from "../execution";
 import { pdfCreatorParams } from "./schemas";
-import { generateHash } from "../../utils/hash";
+import { generateB64Hash } from "../../utils/hash";
 import { createPdf } from "../../utils/pdfManipulation";
 import type {
   CreatePdfResult,
@@ -43,7 +43,7 @@ export function pdfCreator(downloadPath = "/api/files"): ToolHandler {
     }
 
     try {
-      const fileId = generateHash(JSON.stringify(parse.data));
+      const fileId = generateB64Hash(JSON.stringify(parse.data));
       const cacheKey = fileKey(fileId);
 
       const existingRaw = await cacheGet<string>(cacheKey);

@@ -3,7 +3,7 @@ import { ToolHandler } from "../../types/ToolExecutionTypes";
 import { spreadsheetCreatorParams } from "./schemas";
 import { toolError } from "../execution";
 import { cacheGet, cacheSet, getConfiguration } from "../../config/config";
-import { generateHash } from "../../utils/hash";
+import { generateB64Hash } from "../../utils/hash";
 import { fileKey } from "../../utils/generatedFile";
 import { SpreadsheetOptions } from "../../utils/types/SpreadsheetsManipulation";
 import { generateStyledSpreadsheet as generateSpreadsheet } from "../../utils/spreadsheetsManipulation";
@@ -37,7 +37,7 @@ export function createStyledSpreadsheet(
     }
 
     try {
-      const fileId = generateHash(`spreadsheet:${JSON.stringify(parse.data)}`);
+      const fileId = generateB64Hash(`spreadsheet:${JSON.stringify(parse.data)}`);
       const cacheKey = fileKey(fileId);
       const existingRaw = await cacheGet<string>(cacheKey);
       if (existingRaw) {
