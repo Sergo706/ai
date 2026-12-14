@@ -141,9 +141,8 @@ export function findLayoutWarnings(
           const fill = firstFill ? first : second;
           const other = firstFill ? second : first;
 
-   
           if (other.kind === "rectangle-fill") continue;
-    
+
           if ((fill.order ?? 0) < (other.order ?? 0) && contains(fill, other)) {
             continue;
           }
