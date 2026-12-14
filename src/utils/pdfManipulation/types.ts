@@ -146,7 +146,13 @@ export interface CreateOrModifyPdfParams {
      * `modify` requires `pageIndex`.
      */
     action: "add" | "modify";
-    /** 0-based page to modify. Required when `action` is `"modify"`. */
+    /**
+     * 0-based page to modify. Required when `action` is `"modify"`.
+     *
+     * Indices count the pages in the input document plus pages added by earlier
+     * `add` instructions in this call. Continuation pages created by
+     * `paginateCode` are not addressable.
+     */
     pageIndex?: number;
     /**
      * Page size in points for `add`.

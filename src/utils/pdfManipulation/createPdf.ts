@@ -11,6 +11,7 @@ import { fontkit, pdfLib } from "./peer";
 import {
   findBoundsWarnings,
   findLayoutWarnings,
+  measureBoundsBox,
   measureTextBox,
   type MeasuredTextBox,
   type PageSize,
@@ -108,6 +109,7 @@ export async function createPdf(
   const boxes: MeasuredTextBox[] = [];
   const pageSizes = new Map<number, PageSize>();
   const codeDrawing: CodeBlockDrawingContext = { fonts, boxes, rgb, PDFString };
+  const logicalPages = [...pdfDoc.getPages()];
 
   for (const pageDef of params.pages) {
     let page;
@@ -115,10 +117,10 @@ export async function createPdf(
     if (pageDef.action === "add") {
       const dims = pageDef.dimensions ?? [595.28, 841.89];
       page = pdfDoc.addPage(dims);
+      logicalPages.push(page);
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
     } else if (pageDef.action === "modify" && pageDef.pageIndex !== undefined) {
-      const pages = pdfDoc.getPages();
-      page = pages[pageDef.pageIndex];
+      page = logicalPages[pageDef.pageIndex];
       // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
       if (!page)
         throw new Error(`Page index ${pageDef.pageIndex} out of bounds.`);
@@ -128,10 +130,7 @@ export async function createPdf(
       );
     }
 
-    const pageNumber =
-      pageDef.action === "add"
-        ? pdfDoc.getPageCount()
-        : (pageDef.pageIndex ?? 0) + 1;
+    const pageNumber = pdfDoc.getPages().indexOf(page) + 1;
 
     pageSizes.set(pageNumber, page.getSize());
 
@@ -269,6 +268,17 @@ export async function createPdf(
           width: item.width,
           height: item.height,
         });
+        boxes.push(
+          measureBoundsBox(
+            pageNumber,
+            "image",
+            "image",
+            item.x,
+            item.y,
+            item.x + item.width,
+            item.y + item.height,
+          ),
+        );
         if (item.link) {
           addLinkAnnotation(
             page,
@@ -287,6 +297,48 @@ export async function createPdf(
           borderColor,
           borderWidth: item.borderWidth,
         });
+
+        const hasBorder =
+          (color !== undefined && (item.borderWidth ?? 0) > 0) ||
+          (color === undefined && borderColor !== undefined);
+
+        if (hasBorder) {
+          const left = item.x;
+          const right = item.x + item.width;
+          const bottom = item.y;
+          const top = item.y + item.height;
+          const border = Math.min(
+            Math.max(item.borderWidth ?? 0, 1),
+            item.width / 2,
+            item.height / 2,
+          );
+          const pushBorder = (
+            boxLeft: number,
+            boxBottom: number,
+            boxRight: number,
+            boxTop: number,
+          ): void => {
+            if (boxRight > boxLeft && boxTop > boxBottom) {
+              boxes.push(
+                measureBoundsBox(
+                  pageNumber,
+                  "rectangle border",
+                  "rectangle-border",
+                  boxLeft,
+                  boxBottom,
+                  boxRight,
+                  boxTop,
+                ),
+              );
+            }
+          };
+
+          pushBorder(left, top - border, right, top);
+          pushBorder(left, bottom, right, bottom + border);
+          pushBorder(left, bottom + border, left + border, top - border);
+          pushBorder(right - border, bottom + border, right, top - border);
+        }
+
         if (item.link) {
           addLinkAnnotation(
             page,

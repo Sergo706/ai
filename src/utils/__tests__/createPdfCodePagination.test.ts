@@ -246,4 +246,44 @@ describe("createPdf paginateCode", () => {
     const doc = await PDFDocument.load(result.buffer);
     expect(doc.getPageCount()).toBe(1);
   });
+
+  it("keeps logical page indices stable when continuation pages are inserted", async () => {
+    const lines = numberedCodeLines(150);
+    const result = await createPdf({
+      paginateCode: true,
+      pages: [
+        { action: "add", items: [codeItem(lines)] },
+        {
+          action: "add",
+          items: [{ type: "text", x: 48, y: 700, text: "second" }],
+        },
+        {
+          action: "modify",
+          pageIndex: 1,
+          items: [
+            { type: "text", x: 48, y: 600, text: "modified" },
+            { type: "text", x: 60, y: 600, text: "overlap" },
+          ],
+        },
+      ],
+    });
+
+    // The modified page is logical index 1 but physical page 4, after the two
+    // continuation pages. The warning proves the page number follows the
+    // physical document, not the logical index.
+    expect(result.warnings).toEqual([
+      { page: 4, first: "modified", second: "overlap", x: 60, y: 600 },
+    ]);
+
+    const doc = await PDFDocument.load(result.buffer);
+    expect(doc.getPageCount()).toBe(4);
+
+    const pages = splitPdfPages(await readPdf({ fileBuffer: result.buffer }));
+    expect(pages).toHaveLength(4);
+    expect(pages[1]).not.toContain("modified");
+    expect(pages[2]).not.toContain("modified");
+    expect(pages[3]).toContain("second");
+    expect(pages[3]).toContain("modified");
+    expect(pages[3]).toContain("overlap");
+  });
 });

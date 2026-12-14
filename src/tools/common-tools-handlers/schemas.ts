@@ -208,7 +208,7 @@ const pageSchema = z.object({
     .number()
     .optional()
     .describe(
-      "Zero-based page index to modify. Required when action is 'modify'; ignored for 'add'.",
+      "Zero-based page index to modify. Counts existing pages plus pages added earlier in this call; automatic code continuation pages are not addressable. Required when action is 'modify'; ignored for 'add'.",
     ),
   dimensions: z
     .tuple([z.number(), z.number()])
