@@ -173,23 +173,42 @@ you have to undo.
 
 ## MCP tools
 
-Point the agent at one or more MCP servers and their tools arrive ready to run.
+Connect remote Streamable HTTP or local stdio MCP servers to expose their tools,
+resources, prompts, and interactive elicitation on the live connection.
 
 ```ts [agent.ts]
 const agent = await createAgent({
   model: { model: "gpt-4o-mini" },
   systemInstructions: "Use the available tools to answer.",
   tools: {
-    mcp: [{ url: "https://mcp.example.com/mcp", namespace: "ex" }],
+    mcp: [
+      {
+        url: "https://mcp.example.com/mcp",
+        namespace: "ex",
+        requestTimeoutMs: 15_000,
+      },
+      {
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
+        namespace: "fs",
+        onElicit: async (params) => ({ action: "accept", content: {} }),
+      },
+    ],
   },
 });
+
+const guide = await agent.mcp?.readResource("file:///workspace/README.md");
+const rendered = await agent.mcp?.getPrompt("review", { file: "agent.ts" });
 ```
 
 Each server tool becomes an OpenAI function definition and a matching
 `ToolSpec` whose handler calls back on the live connection. Namespacing keeps
-tool names unique, exclusion lists hide the tools you do not want, and a
-per-server policy applies a cache TTL, a call cap, and a concurrency limit to
-every tool from that server.
+tool names unique, exclusion lists hide the tools you do not want, per-server
+`requestTimeoutMs` bounds every RPC, and a per-server policy applies a cache
+TTL, a call cap, confirmation gating, and a concurrency limit to every tool from
+that server. Servers that advertise MCP resources or prompts populate
+`agent.mcp.resources`, `agent.mcp.resourceTemplates`, and `agent.mcp.prompts`,
+and `onElicit` answers server-initiated `form` or `url` elicitation requests.
 
 ## RAG
 

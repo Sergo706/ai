@@ -9,7 +9,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { McpStdioServerConfig } from "../../src/types/mcp";
-import type { McpToolFixture } from "./mcpServer";
+import type {
+  McpPromptFixture,
+  McpPromptResultFixture,
+  McpResourceFixture,
+  McpResourceTemplateFixture,
+  McpToolFixture,
+} from "./mcpServer";
 
 const FIXTURE_SCRIPT_PATH = fileURLToPath(
   new URL("./mcpStdioFixture.ts", import.meta.url),
@@ -20,18 +26,48 @@ export interface McpStdioToolFixture extends McpToolFixture {
   echoContext?: boolean;
 }
 
+export interface McpStdioElicitConfig {
+  mode?: "form" | "url";
+  message: string;
+  requestedSchema?: Record<string, unknown>;
+  url?: string;
+  elicitationId?: string;
+}
+
 export interface McpStdioFixtureOptions extends Omit<
   McpStdioServerConfig,
   "command" | "args"
 > {
   /** Tools the stdio server advertises, in order. */
   tools: readonly McpStdioToolFixture[];
-  /** How many tools per `tools/list` page. Omit for a single unpaged reply. */
+  /** Resources advertised via `resources/list`. Advertises `capabilities.resources` when provided. */
+  resources?: readonly McpResourceFixture[];
+  /** Resource templates advertised via `resources/templates/list`. */
+  resourceTemplates?: readonly McpResourceTemplateFixture[];
+  /** Map of resource URI to `resources/read` `contents` blocks. */
+  resourceContents?: Record<string, readonly Record<string, unknown>[]>;
+  /** Explicitly advertise `capabilities.resources` even if `resources` starts empty. */
+  advertiseResources?: boolean;
+  /** Return `-32601` for `resources/templates/list`. */
+  omitResourceTemplatesMethod?: boolean;
+  /** Return a custom JSON-RPC error for `resources/templates/list`. */
+  failResourceTemplatesWith?: { code: number; message: string };
+  /** Prompts advertised via `prompts/list`. Advertises `capabilities.prompts` when provided. */
+  prompts?: readonly McpPromptFixture[];
+  /** Map of prompt name to `prompts/get` payload. */
+  promptResults?: Record<string, McpPromptResultFixture>;
+  /** Explicitly advertise `capabilities.prompts` even if `prompts` starts empty. */
+  advertisePrompts?: boolean;
+  /** How many items per paginated list page. Omit for a single unpaged reply. */
   pageSize?: number;
   /** Raw stderr chunks written immediately on process startup. */
   startupStderr?: readonly string[];
   /** Raw stderr chunk written on every `tools/call`. */
   callStderr?: string;
+  /** Delay `tools/call` responses by this many milliseconds. */
+  callDelayMs?: number;
+  /** Send an `elicitation/create` request to the client during `tools/call` and return its result. */
+  elicitOnCall?: McpStdioElicitConfig;
   /** Exit with this status code immediately on startup, before handshake. */
   exitCodeOnStart?: number;
   /** Reject the `initialize` request with a JSON-RPC error while staying alive. */
@@ -68,6 +104,10 @@ export interface McpStdioFixtureHandle {
   config: McpStdioServerConfig;
   /** Replaces the tools returned by subsequent `tools/list` calls. */
   setTools: (tools: readonly McpStdioToolFixture[]) => void;
+  /** Replaces the resources returned by subsequent `resources/list` calls. */
+  setResources: (resources: readonly McpResourceFixture[]) => void;
+  /** Replaces the prompts returned by subsequent `prompts/list` calls. */
+  setPrompts: (prompts: readonly McpPromptFixture[]) => void;
   /** Reads every spawn and JSON-RPC request recorded by the child process(es). */
   readLog: () => McpStdioFixtureLog;
   /** Removes the temporary fixture directory. */
@@ -96,9 +136,20 @@ export function createStdioMcpFixture(
 ): McpStdioFixtureHandle {
   const {
     tools,
+    resources,
+    resourceTemplates,
+    resourceContents,
+    advertiseResources,
+    omitResourceTemplatesMethod,
+    failResourceTemplatesWith,
+    prompts,
+    promptResults,
+    advertisePrompts,
     pageSize,
     startupStderr,
     callStderr,
+    callDelayMs,
+    elicitOnCall,
     exitCodeOnStart,
     failInitialize,
     crashOnCall,
@@ -109,17 +160,42 @@ export function createStdioMcpFixture(
   const dir = mkdtempSync(join(tmpdir(), "mcp-stdio-fixture-"));
   const configPath = join(dir, "config.json");
   const toolsPath = join(dir, "tools.json");
+  const resourcesPath = join(dir, "resources.json");
+  const promptsPath = join(dir, "prompts.json");
   const recordFile = join(dir, "events.jsonl");
 
+  const hasResources =
+    resources !== undefined ||
+    resourceTemplates !== undefined ||
+    advertiseResources === true;
+  const hasPrompts = prompts !== undefined || advertisePrompts === true;
+
   writeFileSync(toolsPath, JSON.stringify(tools), "utf8");
+  if (hasResources) {
+    writeFileSync(resourcesPath, JSON.stringify(resources ?? []), "utf8");
+  }
+  if (hasPrompts) {
+    writeFileSync(promptsPath, JSON.stringify(prompts ?? []), "utf8");
+  }
   writeFileSync(
     configPath,
     JSON.stringify({
       toolsFile: toolsPath,
+      ...(hasResources ? { resourcesFile: resourcesPath } : {}),
+      resourceTemplates,
+      resourceContents,
+      advertiseResources,
+      omitResourceTemplatesMethod,
+      failResourceTemplatesWith,
+      ...(hasPrompts ? { promptsFile: promptsPath } : {}),
+      promptResults,
+      advertisePrompts,
       recordFile,
       pageSize,
       startupStderr,
       callStderr,
+      callDelayMs,
+      elicitOnCall,
       exitCodeOnStart,
       failInitialize,
       crashOnCall,
@@ -138,6 +214,12 @@ export function createStdioMcpFixture(
     config,
     setTools: (nextTools) => {
       writeFileSync(toolsPath, JSON.stringify(nextTools), "utf8");
+    },
+    setResources: (nextResources) => {
+      writeFileSync(resourcesPath, JSON.stringify(nextResources), "utf8");
+    },
+    setPrompts: (nextPrompts) => {
+      writeFileSync(promptsPath, JSON.stringify(nextPrompts), "utf8");
     },
     readLog: () => {
       if (!existsSync(recordFile)) {

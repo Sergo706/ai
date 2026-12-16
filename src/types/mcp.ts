@@ -1,9 +1,19 @@
 import type {
   AuthProvider,
+  ElicitRequestParams,
+  ElicitResult,
+  ListResourceTemplatesResult,
   OAuthClientProvider,
+  Prompt,
+  PromptMessage,
+  ReadResourceResult,
+  Resource,
   VersionNegotiationOptions,
 } from "@modelcontextprotocol/client";
-import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
+import type {
+  ChatCompletionFunctionTool,
+  ChatCompletionMessageParam,
+} from "openai/resources/chat/completions";
 import type { ParseFileLimits } from "../utils/documentParser";
 import type { ParseImagesOptions } from "../utils/imageTypeTob64";
 import type { ParseAudioOptions } from "../utils/parseAudioFiles/parseAudioFiles";
@@ -74,6 +84,99 @@ export interface McpContentParserOptions {
 /** How a stdio MCP child process's stderr stream is handled. */
 export type McpStdioStderr = "pipe" | "inherit" | "ignore";
 
+/** Elicitation mode advertised in MCP client capabilities. */
+export type McpElicitationMode = "form" | "url";
+
+/** Context handed to an {@link McpElicitationHandler}. */
+export interface McpElicitationContext {
+  /** Namespace of the MCP server requesting user input, if configured. */
+  namespace?: string;
+  /** Aborted if the server cancels the elicitation request. */
+  signal: AbortSignal;
+}
+
+/**
+ * Callback invoked when an MCP server requests user input via
+ * `elicitation/create` (or 2026-07-28 `input_required` auto-fulfilment).
+ */
+export type McpElicitationHandler = (
+  params: ElicitRequestParams,
+  context: McpElicitationContext,
+) => ElicitResult | Promise<ElicitResult>;
+
+/** Explicit elicitation handler and capability modes for one MCP server. */
+export interface McpElicitationOptions {
+  /** Callback handling incoming `elicitation/create` requests. */
+  handler: McpElicitationHandler;
+  /**
+   * Elicitation modes advertised in client capabilities.
+   *
+   * @default ["form"]
+   */
+  modes?: readonly McpElicitationMode[];
+}
+
+/** One MCP resource entry discovered via `resources/list`. */
+export type McpResource = Resource & {
+  /** Namespace of the server that advertised this resource, if configured. */
+  namespace?: string;
+};
+
+/** One MCP resource URI template discovered via `resources/templates/list`. */
+export type McpResourceTemplate =
+  ListResourceTemplatesResult["resourceTemplates"][number] & {
+    /** Namespace of the server that advertised this template, if configured. */
+    namespace?: string;
+  };
+
+/** Options for {@link McpToolset.readResource}. */
+export interface McpReadResourceOptions {
+  /** Disambiguate which MCP server owns the URI when multiple servers exist. */
+  namespace?: string;
+  /** Cancel the in-flight `resources/read` request. */
+  signal?: AbortSignal;
+}
+
+/** Result of reading one MCP resource via {@link McpToolset.readResource}. */
+export interface McpReadResourceResult {
+  /** URI that was read. */
+  uri: string;
+  /** Namespace of the server that served the resource, if configured. */
+  namespace?: string;
+  /** Raw MCP `resources/read` content items. */
+  contents: ReadResourceResult["contents"];
+  /** Parsed text representation (binary blobs converted via `contentParsers`). */
+  text: string;
+}
+
+/** One MCP prompt entry discovered via `prompts/list`. */
+export type McpPrompt = Prompt & {
+  /** Namespace of the server that advertised this prompt, if configured. */
+  namespace?: string;
+};
+
+/** Options for {@link McpToolset.getPrompt}. */
+export interface McpGetPromptOptions {
+  /** Disambiguate which MCP server owns the prompt when multiple servers share a name. */
+  namespace?: string;
+  /** Cancel the in-flight `prompts/get` request. */
+  signal?: AbortSignal;
+}
+
+/** Result of rendering one MCP prompt via {@link McpToolset.getPrompt}. */
+export interface McpPromptResult {
+  /** Prompt name on the MCP server. */
+  name: string;
+  /** Namespace of the server that served the prompt, if configured. */
+  namespace?: string;
+  /** Optional prompt description returned by the server. */
+  description?: string;
+  /** Raw MCP prompt messages returned by `prompts/get`. */
+  messages: PromptMessage[];
+  /** Prompt messages converted to OpenAI `ChatCompletionMessageParam[]`. */
+  chatMessages: ChatCompletionMessageParam[];
+}
+
 /** Fields shared by every MCP server transport configuration. */
 export interface McpServerBaseConfig {
   /**
@@ -114,6 +217,20 @@ export interface McpServerBaseConfig {
    * probe spawn unless opted in for 2026-07-28 stdio features).
    */
   versionNegotiation?: VersionNegotiationOptions;
+  /**
+   * Per-request timeout in milliseconds forwarded to MCP RPCs (`connect`,
+   * `tools/list`, `tools/call`, `resources/*`, `prompts/*`).
+   *
+   * Falls back to the MCP SDK default (`60_000` ms) when omitted.
+   */
+  requestTimeoutMs?: number;
+  /**
+   * Elicitation handler for `elicitation/create` requests from this server.
+   *
+   * Pass a bare handler function (advertises `form` mode) or an
+   * {@link McpElicitationOptions} object to select `form` and/or `url` modes.
+   */
+  onElicit?: McpElicitationHandler | McpElicitationOptions;
 }
 
 /** One Streamable HTTP MCP server to connect to. */
@@ -185,7 +302,46 @@ export interface McpToolset {
    * `refresh()`, like `definitions`.
    */
   specs: ToolSpec[];
-  /** Re-reads every server's tool list and rewrites both arrays in place. */
+  /**
+   * Resources discovered across servers that advertise the `resources`
+   * capability. Mutated in place by `refresh()` and cleared on `close()`.
+   */
+  resources: McpResource[];
+  /**
+   * Resource URI templates discovered across servers that advertise the
+   * `resources` capability. Mutated in place by `refresh()` and cleared on
+   * `close()`.
+   */
+  resourceTemplates: McpResourceTemplate[];
+  /**
+   * Prompts discovered across servers that advertise the `prompts` capability.
+   * Mutated in place by `refresh()` and cleared on `close()`.
+   */
+  prompts: McpPrompt[];
+  /**
+   * Read a resource by URI from a connected server.
+   *
+   * Returns both the raw MCP `contents` and parsed `text` (honoring the
+   * server's `contentParsers` for binary resource blobs).
+   */
+  readResource: (
+    uri: string,
+    options?: McpReadResourceOptions,
+  ) => Promise<McpReadResourceResult>;
+  /**
+   * Fetch and render a prompt by name from a connected server.
+   *
+   * Returns both the raw MCP `messages` and OpenAI-ready `chatMessages`.
+   */
+  getPrompt: (
+    name: string,
+    args?: Record<string, string>,
+    options?: McpGetPromptOptions,
+  ) => Promise<McpPromptResult>;
+  /**
+   * Re-reads every server's tool, resource, resource template, and prompt lists
+   * and rewrites all arrays in place.
+   */
   refresh: () => Promise<void>;
   /** Closes every connection. Safe to call more than once. */
   close: () => Promise<void>;

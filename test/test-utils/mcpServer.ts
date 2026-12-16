@@ -17,10 +17,53 @@ export interface McpToolFixture {
   isError?: boolean;
 }
 
+export interface McpResourceFixture {
+  uri: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpResourceTemplateFixture {
+  uriTemplate: string;
+  name: string;
+  description?: string;
+  mimeType?: string;
+}
+
+export interface McpPromptFixture {
+  name: string;
+  description?: string;
+  arguments?: readonly {
+    name: string;
+    description?: string;
+    required?: boolean;
+  }[];
+}
+
+export interface McpPromptResultFixture {
+  description?: string;
+  messages: readonly Record<string, unknown>[];
+}
+
 export interface McpServerOptions {
   /** Tools the server advertises, in order. */
   tools: readonly McpToolFixture[];
-  /** How many tools per `tools/list` page. Omit for a single unpaged reply. */
+  /** Resources advertised via `resources/list`. Advertises `capabilities.resources` when provided. */
+  resources?: readonly McpResourceFixture[];
+  /** Resource templates advertised via `resources/templates/list`. */
+  resourceTemplates?: readonly McpResourceTemplateFixture[];
+  /** Map of resource URI to `resources/read` `contents` blocks. */
+  resourceContents?: Record<string, readonly Record<string, unknown>[]>;
+  /** Return `-32601` for `resources/templates/list` to test graceful fallback. */
+  omitResourceTemplatesMethod?: boolean;
+  /** Return a custom JSON-RPC error for `resources/templates/list`. */
+  failResourceTemplatesWith?: { code: number; message: string };
+  /** Prompts advertised via `prompts/list`. Advertises `capabilities.prompts` when provided. */
+  prompts?: readonly McpPromptFixture[];
+  /** Map of prompt name to `prompts/get` payload. Supports `{{arg}}` text interpolation. */
+  promptResults?: Record<string, McpPromptResultFixture>;
+  /** How many items per paginated list page. Omit for a single unpaged reply. */
   pageSize?: number;
   /** Require this exact bearer token, or `undefined` to accept anything. */
   bearer?: string;
@@ -30,6 +73,8 @@ export interface McpServerOptions {
   failWith?: number;
   /** Reply with this status to `tools/call` only, to exercise the call-failure path. */
   callFailWith?: number;
+  /** Delay `tools/call` responses by this many milliseconds. */
+  callDelayMs?: number;
   /** Omit `mcp-session-id` from the initialize reply. */
   sessionless?: boolean;
 }
@@ -64,12 +109,54 @@ function readBody(req: IncomingMessage): Promise<string> {
   });
 }
 
+function paginate<T>(
+  items: readonly T[],
+  pageSize: number | undefined,
+  cursor: string | undefined,
+): { page: T[]; nextCursor: string | undefined } {
+  const size = pageSize ?? items.length;
+  const start = cursor === undefined ? 0 : Number(cursor);
+  const page = items.slice(start, start + size);
+  const next = start + size;
+  return {
+    page,
+    nextCursor: next < items.length ? String(next) : undefined,
+  };
+}
+
+function interpolatePromptMessages(
+  messages: readonly Record<string, unknown>[],
+  args: Record<string, unknown> | undefined,
+): Record<string, unknown>[] {
+  if (!args) return [...messages];
+  return messages.map((msg) => {
+    const content = msg.content;
+    if (
+      content !== null &&
+      typeof content === "object" &&
+      "text" in content &&
+      typeof (content as { text?: unknown }).text === "string"
+    ) {
+      let text = (content as { text: string }).text;
+      for (const [key, value] of Object.entries(args)) {
+        text = text.replaceAll(`{{${key}}}`, String(value));
+      }
+      return {
+        ...msg,
+        content: { ...(content as Record<string, unknown>), text },
+      };
+    }
+    return msg;
+  });
+}
+
 function reply(
   res: import("node:http").ServerResponse,
   status: number,
   body: unknown,
   headers: Record<string, string> = {},
 ): void {
+  if (res.destroyed || res.writableEnded) return;
   const payload = JSON.stringify(body);
   res.writeHead(status, {
     "content-type": "application/json",
@@ -146,6 +233,11 @@ export async function startMcpServer(
         }
 
         if (request.method === "initialize") {
+          const hasResources =
+            options.resources !== undefined ||
+            options.resourceTemplates !== undefined;
+          const hasPrompts = options.prompts !== undefined;
+
           reply(
             res,
             200,
@@ -154,7 +246,11 @@ export async function startMcpServer(
               id: request.id,
               result: {
                 protocolVersion: PROTOCOL_VERSION,
-                capabilities: { tools: { listChanged: false } },
+                capabilities: {
+                  tools: { listChanged: false },
+                  ...(hasResources ? { resources: {} } : {}),
+                  ...(hasPrompts ? { prompts: {} } : {}),
+                },
                 serverInfo: { name: "fixture", version: "0.0.1" },
               },
             },
@@ -166,11 +262,11 @@ export async function startMcpServer(
         }
 
         if (request.method === "tools/list") {
-          const cursor = request.params?.cursor as string | undefined;
-          const size = options.pageSize ?? options.tools.length;
-          const start = cursor === undefined ? 0 : Number(cursor);
-          const page = options.tools.slice(start, start + size);
-          const next = start + size;
+          const { page, nextCursor } = paginate(
+            options.tools,
+            options.pageSize,
+            request.params?.cursor as string | undefined,
+          );
 
           reply(res, 200, {
             jsonrpc: "2.0",
@@ -184,24 +280,152 @@ export async function startMcpServer(
                   properties: {},
                 },
               })),
-              nextCursor:
-                next < options.tools.length ? String(next) : undefined,
+              nextCursor,
+            },
+          });
+          return;
+        }
+
+        if (request.method === "resources/list") {
+          const { page, nextCursor } = paginate(
+            options.resources ?? [],
+            options.pageSize,
+            request.params?.cursor as string | undefined,
+          );
+
+          reply(res, 200, {
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              resources: page,
+              nextCursor,
+            },
+          });
+          return;
+        }
+
+        if (request.method === "resources/templates/list") {
+          if (options.omitResourceTemplatesMethod === true) {
+            reply(res, 200, {
+              jsonrpc: "2.0",
+              id: request.id,
+              error: {
+                code: -32601,
+                message: "Method not found: resources/templates/list",
+              },
+            });
+            return;
+          }
+          if (options.failResourceTemplatesWith !== undefined) {
+            reply(res, 200, {
+              jsonrpc: "2.0",
+              id: request.id,
+              error: options.failResourceTemplatesWith,
+            });
+            return;
+          }
+
+          const { page, nextCursor } = paginate(
+            options.resourceTemplates ?? [],
+            options.pageSize,
+            request.params?.cursor as string | undefined,
+          );
+
+          reply(res, 200, {
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              resourceTemplates: page,
+              nextCursor,
+            },
+          });
+          return;
+        }
+
+        if (request.method === "resources/read") {
+          const uri = request.params?.uri as string;
+          const contents = options.resourceContents?.[uri];
+          if (contents === undefined) {
+            reply(res, 200, {
+              jsonrpc: "2.0",
+              id: request.id,
+              error: { code: -32002, message: `Resource not found: ${uri}` },
+            });
+            return;
+          }
+
+          reply(res, 200, {
+            jsonrpc: "2.0",
+            id: request.id,
+            result: { contents },
+          });
+          return;
+        }
+
+        if (request.method === "prompts/list") {
+          const { page, nextCursor } = paginate(
+            options.prompts ?? [],
+            options.pageSize,
+            request.params?.cursor as string | undefined,
+          );
+
+          reply(res, 200, {
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              prompts: page,
+              nextCursor,
+            },
+          });
+          return;
+        }
+
+        if (request.method === "prompts/get") {
+          const name = request.params?.name as string;
+          const args = request.params?.arguments as
+            Record<string, unknown> | undefined;
+          const promptResult = options.promptResults?.[name];
+          if (promptResult === undefined) {
+            reply(res, 200, {
+              jsonrpc: "2.0",
+              id: request.id,
+              error: { code: -32602, message: `Unknown prompt: ${name}` },
+            });
+            return;
+          }
+
+          reply(res, 200, {
+            jsonrpc: "2.0",
+            id: request.id,
+            result: {
+              ...(promptResult.description === undefined
+                ? {}
+                : { description: promptResult.description }),
+              messages: interpolatePromptMessages(promptResult.messages, args),
             },
           });
           return;
         }
 
         if (request.method === "tools/call") {
+          if (options.callDelayMs !== undefined) {
+            await new Promise<void>((resolve) =>
+              setTimeout(resolve, options.callDelayMs),
+            );
+          }
+
           const name = request.params?.name as string;
           const tool = options.tools.find(
             (candidate) => candidate.name === name,
           );
 
           if (options.callFailWith !== undefined) {
-            res.writeHead(options.callFailWith, {
-              "content-type": "text/plain",
-            });
-            res.end("nope");
+            if (!res.destroyed && !res.writableEnded) {
+              res.writeHead(options.callFailWith, {
+                "content-type": "text/plain",
+              });
+              res.end("nope");
+            }
             return;
           }
 

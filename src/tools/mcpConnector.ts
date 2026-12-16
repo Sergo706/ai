@@ -14,6 +14,9 @@ import { getConfiguration } from "../config/config";
 import type { Logger } from "../config/configSchema";
 import type {
   McpAuth,
+  McpPrompt,
+  McpResource,
+  McpResourceTemplate,
   McpServerConfig,
   McpStdioServerConfig,
   McpToolset,
@@ -21,15 +24,21 @@ import type {
 import { loadPeer } from "../utils/loadPeerDepend";
 import { toolError } from "./execution/protocol";
 import { contentToText, resolveContentParsers } from "./mcpContentParser";
+import {
+  buildElicitationCapabilities,
+  getPromptFromConnections,
+  type McpConnection,
+  readResourceFromConnections,
+  readServerPrompts,
+  readServerResources,
+  registerElicitationHandler,
+  requestOptionsFor,
+} from "./mcpPrimitives";
 import type { ToolSpec } from "./toolRegistry";
 
 interface ServerTools {
   definitions: ChatCompletionFunctionTool[];
   specs: ToolSpec[];
-}
-interface Connection {
-  config: McpServerConfig;
-  client: Client;
 }
 
 type McpClientPeer = typeof import("@modelcontextprotocol/client");
@@ -193,7 +202,10 @@ async function readServerTools(
   let cursor: string | undefined;
 
   do {
-    const page = await client.listTools(cursor ? { cursor } : undefined);
+    const page = await client.listTools(
+      cursor ? { cursor } : undefined,
+      requestOptionsFor(config),
+    );
     cursor = page.nextCursor;
 
     for (const tool of page.tools) {
@@ -221,7 +233,10 @@ async function readServerTools(
           try {
             const result = await client.callTool(
               { name: tool.name, arguments: args },
-              { signal: context.signal, toolDefinition: tool },
+              {
+                ...requestOptionsFor(config, context.signal),
+                toolDefinition: tool,
+              },
             );
 
             const text = await contentToText(
@@ -283,6 +298,21 @@ export async function createMcpToolset(
     return {
       definitions: [],
       specs: [],
+      resources: [],
+      resourceTemplates: [],
+      prompts: [],
+      readResource: (uri) =>
+        Promise.reject(
+          new Error(
+            `No connected MCP server supports resources for URI "${uri}".`,
+          ),
+        ),
+      getPrompt: (name) =>
+        Promise.reject(
+          new Error(
+            `MCP prompt "${name}" was not found on any connected server.`,
+          ),
+        ),
       refresh: async () => {
         /* empty */
       },
@@ -293,13 +323,19 @@ export async function createMcpToolset(
   }
 
   const log = getConfiguration().logger;
-  const connections: Connection[] = [];
+  const connections: McpConnection[] = [];
   const definitions: ChatCompletionFunctionTool[] = [];
   const specs: ToolSpec[] = [];
+  const resources: McpResource[] = [];
+  const resourceTemplates: McpResourceTemplate[] = [];
+  const prompts: McpPrompt[] = [];
 
   const loadAll = async (): Promise<void> => {
     const collectedDefinitions: ChatCompletionFunctionTool[] = [];
     const collectedSpecs: ToolSpec[] = [];
+    const collectedResources: McpResource[] = [];
+    const collectedTemplates: McpResourceTemplate[] = [];
+    const collectedPrompts: McpPrompt[] = [];
 
     for (const connection of connections) {
       const tools = await readServerTools(
@@ -307,6 +343,8 @@ export async function createMcpToolset(
         connection.client,
         log,
       );
+      const serverResources = await readServerResources(connection, log);
+      const serverPrompts = await readServerPrompts(connection);
       log.debug(
         {
           namespace: connection.config.namespace,
@@ -316,6 +354,9 @@ export async function createMcpToolset(
       );
       collectedDefinitions.push(...tools.definitions);
       collectedSpecs.push(...tools.specs);
+      collectedResources.push(...serverResources.resources);
+      collectedTemplates.push(...serverResources.resourceTemplates);
+      collectedPrompts.push(...serverPrompts);
     }
 
     // Replaced in place so a caller holding the arrays keeps seeing the truth.
@@ -323,6 +364,12 @@ export async function createMcpToolset(
     definitions.push(...collectedDefinitions);
     specs.length = 0;
     specs.push(...collectedSpecs);
+    resources.length = 0;
+    resources.push(...collectedResources);
+    resourceTemplates.length = 0;
+    resourceTemplates.push(...collectedTemplates);
+    prompts.length = 0;
+    prompts.push(...collectedPrompts);
   };
 
   let closing = false;
@@ -331,15 +378,19 @@ export async function createMcpToolset(
   try {
     const clientPeer = await mcpClient();
     for (const config of configs) {
+      const capabilities = buildElicitationCapabilities(config.onElicit);
       const client = new clientPeer.Client(
         config.clientInfo ?? DEFAULT_CLIENT_INFO,
         {
           versionNegotiation: versionNegotiationFor(config),
+          ...(capabilities === undefined ? {} : { capabilities }),
         },
       );
+      registerElicitationHandler(client, config);
       pendingClient = client;
       const transport = await createTransport(config, clientPeer, log);
-      await client.connect(transport);
+      const connectOptions = requestOptionsFor(config);
+      await client.connect(transport, connectOptions);
       pendingClient = undefined;
       if (isStdioConfig(config)) {
         client.onerror = (err) => {
@@ -356,7 +407,12 @@ export async function createMcpToolset(
           );
         };
       }
-      connections.push({ config, client });
+      connections.push({
+        config,
+        client,
+        resourceUris: new Set(),
+        promptNames: new Set(),
+      });
     }
 
     await loadAll();
@@ -373,6 +429,13 @@ export async function createMcpToolset(
   return {
     definitions,
     specs,
+    resources,
+    resourceTemplates,
+    prompts,
+    readResource: (uri, options) =>
+      readResourceFromConnections(connections, uri, options, log),
+    getPrompt: (name, args, options) =>
+      getPromptFromConnections(connections, name, args, options, log),
     refresh: loadAll,
     close: async () => {
       closing = true;
@@ -380,6 +443,9 @@ export async function createMcpToolset(
       connections.length = 0;
       definitions.length = 0;
       specs.length = 0;
+      resources.length = 0;
+      resourceTemplates.length = 0;
+      prompts.length = 0;
     },
   };
 }

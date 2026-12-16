@@ -4,7 +4,7 @@ import type { FileInput, ImageDetail } from "../chat/attachments";
 import type { AllowedAudioMime } from "../utils/parseAudioFiles";
 import type { ToolConfirmationFn, ToolSpec } from "../tools/toolRegistry";
 import type { CommonTools } from "../tools/common-tools-handlers/specs";
-import type { McpServerConfig } from "../types/mcp";
+import type { McpServerConfig, McpToolset } from "../types/mcp";
 import type { TraceExtension } from "../chat/traceCollector";
 import type { Compaction, HistoryMessage } from "../types/Compaction";
 import type { SseFrame } from "../types/Chat";
@@ -703,6 +703,12 @@ export interface Agent<TMeta = unknown> {
   ): Promise<ChatTurnResult<z.output<S>>>;
   /** Closes MCP connections. The agent is unusable afterwards. */
   close(): Promise<void>;
+  /**
+   * Live MCP toolset when `tools.mcp` is configured, exposing `resources`,
+   * `resourceTemplates`, `prompts`, `readResource()`, `getPrompt()`, and
+   * `refresh()`. `undefined` when no MCP servers were configured.
+   */
+  readonly mcp?: McpToolset;
   /** The resolved config, for a host that assembles its own loop with it. */
   readonly config: AgentConfig<TMeta>;
 }

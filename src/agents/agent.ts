@@ -354,6 +354,7 @@ export async function buildAgent<TMeta = unknown>(
     chat,
     complete,
     close,
+    ...(tools.mcp === undefined ? {} : { mcp: tools.mcp }),
     config: Object.freeze({ ...config }),
   };
 }

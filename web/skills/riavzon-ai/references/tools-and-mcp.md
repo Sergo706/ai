@@ -115,9 +115,13 @@ Gate risky custom, built-in (`CommonToolEntry`), or MCP (`McpToolPolicy`) tools 
 - **Fail closed & middleware order:** Missing any `onConfirm` when confirmation triggers returns `CONFIRMATION_REQUIRED` without calling the handler; returning `false` returns `USER_DENIED`. Wrapper order is `trackTool` → confirmation gate → `withToolCache` → `limitTool` → handler (denied calls never burn `maxCalls` or leak cached values; exhausted uncached caps short-circuit to `TOOL_LIMIT_REACHED` without prompting). Use `concurrency: 1` on tools prompting an interactive CLI (`readline`) so parallel tool calls prompt sequentially.
 - **Custom `ToolSpec` middleware pattern:** Wrap `spec.make(ctx)` into a new `ToolSpec<TMeta>` and delegate approval logic to `confirmTool(spec.name, spec.make(ctx), ...)` + `ToolSpecConfirmFn<TMeta>` + `getConfiguration().logger` for custom cross-cutting policies (such as audit logging or bespoke approval wrappers).
 
-## MCP Servers (`tools.mcp` & `createMcpToolset`)
+## MCP Servers (`tools.mcp`, `agent.mcp` & `createMcpToolset`)
 
-Requires `@modelcontextprotocol/client` (v2+; `@modelcontextprotocol/client/stdio` loads lazily only when a stdio server is configured). Connects to **Streamable HTTP** (`url`, `auth?`) or local **stdio** (`command`, `args?`, `env?`, `cwd?`, `stderr?`, `maxBufferSize?`) MCP servers — you can mix both in one array. `versionNegotiation` is exposed on `McpServerBaseConfig` and defaults to `{ mode: "auto" }` on HTTP and `{ mode: "legacy" }` on stdio (avoiding the SDK's extra sibling probe spawn unless opted in for 2026-07-28 stdio features). Stdio `stderr` defaults to `"pipe"` (line-buffered UTF-8 forwarded to `logger.debug` with `{ namespace, command, stderr }`; transport errors and unexpected child exits log at `logger.warn`), and `env` merges over `getDefaultEnvironment()` without leaking ambient secrets. Each MCP tool becomes an OpenAI function definition + live `ToolSpec`, supports namespacing and exclusion lists, prefers `structuredContent`, and parses `content` blocks: text and text resources pass through; `image` blocks and `image/*` blobs become `<image mimeType="..." bytes="..." />` markers; `audio` becomes `<video_transcript>` text (skipped with a warning when whisper.cpp is unconfigured); other `resource.blob` payloads go through `parseDocuments()` as `<file>` text. Configure per server with `contentParsers: { enabled?, images?, audio?, documents? }`. Parse failures warn and skip the block; they never fail the tool call.
+Requires `@modelcontextprotocol/client` (v2+; `@modelcontextprotocol/client/stdio` loads lazily only when a stdio server is configured). Connects to **Streamable HTTP** (`url`, `auth?`) or local **stdio** (`command`, `args?`, `env?`, `cwd?`, `stderr?`, `maxBufferSize?`) MCP servers — you can mix both in one array. Shared `McpServerBaseConfig` options include `namespace`, `exclude`, `clientInfo`, `policy`, `contentParsers`, `versionNegotiation` (defaults to `{ mode: "auto" }` on HTTP and `{ mode: "legacy" }` on stdio to avoid an extra sibling probe spawn unless opted in for 2026-07-28 stdio features), `requestTimeoutMs` (forwarded to `connect`, `tools/list`, `tools/call`, `resources/*`, and `prompts/*`; falls back to SDK default `60_000` ms), and `onElicit` (bare handler function advertising `form` mode, or `{ handler, modes: ["form", "url"] }`, wired to `elicitation/create` and 2026-07-28 `input_required`). Stdio `stderr` defaults to `"pipe"` (line-buffered UTF-8 forwarded to `logger.debug` with `{ namespace, command, stderr }`; transport errors and unexpected child exits log at `logger.warn`), and `env` merges over `getDefaultEnvironment()` without leaking ambient secrets.
+
+Each MCP tool becomes an OpenAI function definition + live `ToolSpec`, supports namespacing and exclusion lists, prefers `structuredContent`, and parses `content` blocks: text and text resources pass through; `image` blocks and `image/*` blobs become `<image mimeType="..." bytes="..." />` markers; `audio` becomes `<video_transcript>` text (skipped with a warning when whisper.cpp is unconfigured); other `resource.blob` payloads go through `parseDocuments()` as `<file>` text. Configure per server with `contentParsers: { enabled?, images?, audio?, documents? }`. Parse failures warn and skip the block; they never fail the tool call.
+
+Servers that advertise MCP `resources` or `prompts` capabilities populate `mcp.resources`, `mcp.resourceTemplates` (skipping cleanly on `-32601`), and `mcp.prompts` (tool-only servers receive zero extra RPCs). Call `mcp.readResource(uri, { namespace?, signal? })` for raw `contents` + `contentParsers`-parsed `text`, and `mcp.getPrompt(name, args?, { namespace?, signal? })` for raw `messages` + OpenAI-ready `chatMessages` (user `image` blocks map to `image_url` data URIs). `mcp.refresh()` updates `definitions`, `specs`, `resources`, `resourceTemplates`, and `prompts` in place, and `createAgent()` exposes the live `McpToolset` as `agent.mcp` whenever `tools.mcp` is configured.
 
 ```ts
 import { createAgent, createMcpToolset } from "@riavzon/ai";
@@ -133,6 +137,7 @@ const agent = await createAgent({
         url: "https://ai.riavzon.com/mcp",
         auth: { type: "bearer", token: () => process.env.MCP_TOKEN ?? "" },
         exclude: ["admin_tool"],
+        requestTimeoutMs: 15_000,
         policy: { maxCalls: 6, concurrency: 2, cache: { ttl: 300 } },
         contentParsers: {
           documents: { enabled: true, maxPdfPages: 10 },
@@ -147,10 +152,19 @@ const agent = await createAgent({
         cwd: "/workspace",
         stderr: "pipe", // default; routes lines to logger.debug
         policy: { requireConfirmation: true, concurrency: 1 },
+        onElicit: async (params, ctx) => {
+          console.log(`[${ctx.namespace}] ${params.message}`);
+          return { action: "accept", content: { confirmed: true } };
+        },
       },
     ],
   },
 });
+
+// Read resources or render prompts from the live MCP connections:
+const doc = await agent.mcp?.readResource("file:///workspace/README.md");
+const prompt = await agent.mcp?.getPrompt("review", { file: "agent.ts" });
+
 // On shutdown (closes HTTP sessions and terminates stdio child processes):
 await agent.close();
 
@@ -167,6 +181,7 @@ const mcp = await createMcpToolset([
 ]);
 try {
   // Pass mcp.specs into buildToolRegistry(ctx, [...])
+  // Or read mcp.resources / mcp.prompts via mcp.readResource() / mcp.getPrompt()
 } finally {
   await mcp.close();
 }
