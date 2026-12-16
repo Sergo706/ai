@@ -180,7 +180,7 @@ describe("pdfCreator", () => {
     );
     expect(result.pageCount).toBe(1);
     expect(result.filename).toBe("report.pdf");
-    expect(result.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+    expect(result.downloadUrl).toMatch(/^\/api\/files\/[A-Za-z0-9_-]{16}$/);
     expect(result.sizeBytes).toBeGreaterThan(500);
 
     // The bytes really are in Redis, under the same key the URL advertises.
@@ -333,7 +333,9 @@ describe("pdfCreator", () => {
       downloadUrl: string;
     };
 
-    expect(created.downloadUrl).toMatch(/^\/downloads\/reports\/[0-9a-f]{64}$/);
+    expect(created.downloadUrl).toMatch(
+      /^\/downloads\/reports\/[A-Za-z0-9_-]{16}$/,
+    );
     expect(cached.downloadUrl).toBe(created.downloadUrl);
 
     const fileId = created.downloadUrl.slice("/downloads/reports/".length);
@@ -364,7 +366,7 @@ describe("pdfCreator", () => {
 
       expect(first.success).toBe(true);
       expect(first.filename).toBe("report.pdf");
-      expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+      expect(first.downloadUrl).toMatch(/^\/api\/files\/[A-Za-z0-9_-]{16}$/);
       expect(second.downloadUrl).toBe(first.downloadUrl);
       expect(second.sizeBytes).toBe(first.sizeBytes);
 
@@ -559,7 +561,7 @@ describe("createStyledSpreadsheet", () => {
       downloadUrl: string;
     };
 
-    expect(created.downloadUrl).toMatch(/^\/v2\/exports\/[0-9a-f]{64}$/);
+    expect(created.downloadUrl).toMatch(/^\/v2\/exports\/[A-Za-z0-9_-]{16}$/);
     expect(cached.downloadUrl).toBe(created.downloadUrl);
 
     const fileId = created.downloadUrl.slice("/v2/exports/".length);
@@ -590,7 +592,7 @@ describe("createStyledSpreadsheet", () => {
 
       expect(first.success).toBe(true);
       expect(first.filename).toBe("spreadsheet.xlsx");
-      expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+      expect(first.downloadUrl).toMatch(/^\/api\/files\/[A-Za-z0-9_-]{16}$/);
       expect(second.downloadUrl).toBe(first.downloadUrl);
       expect(second.sizeBytes).toBe(first.sizeBytes);
 

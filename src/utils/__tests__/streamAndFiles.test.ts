@@ -334,7 +334,7 @@ describe("generated file tools in memory mode", () => {
 
     expect(first.success).toBe(true);
     expect(first.filename).toBe("report.pdf");
-    expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+    expect(first.downloadUrl).toMatch(/^\/api\/files\/[A-Za-z0-9_-]{16}$/);
     expect(second.downloadUrl).toBe(first.downloadUrl);
     expect(second.sizeBytes).toBe(first.sizeBytes);
 
@@ -377,7 +377,7 @@ describe("generated file tools in memory mode", () => {
 
     expect(first.success).toBe(true);
     expect(first.filename).toBe("spreadsheet.xlsx");
-    expect(first.downloadUrl).toMatch(/^\/api\/files\/[0-9a-f]{64}$/);
+    expect(first.downloadUrl).toMatch(/^\/api\/files\/[A-Za-z0-9_-]{16}$/);
     expect(second.downloadUrl).toBe(first.downloadUrl);
     expect(second.sizeBytes).toBe(first.sizeBytes);
 
