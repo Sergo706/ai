@@ -193,7 +193,7 @@ Built-in tool names (such as `"calculator"` or `"get_current_datetime"`) or per-
     ::::
 
     ::::field{name="mcp" type="readonly McpServerConfig[]"}
-    Remote MCP server configurations whose tools are exposed under each server's namespace.
+    Streamable HTTP or local stdio MCP server configurations whose tools are exposed under each server's namespace.
     ::::
 
     ::::field{name="onConfirm" type="ToolConfirmationFn<TMeta>"}
@@ -634,7 +634,7 @@ Error handling intentionally differs between streaming turns and validated JSON 
 
 ## Release resources with `agent.close()`
 
-When an agent configures `tools.mcp`, `createAgent()` opens live MCP client connections. Always call `await agent.close()` during graceful shutdown to disconnect every MCP server cleanly. An agent cannot be used after `close()` completes.
+When an agent configures `tools.mcp`, `createAgent()` opens live MCP client connections (and spawns child processes for local stdio servers). Always call `await agent.close()` during graceful shutdown to disconnect every MCP server and terminate stdio child processes cleanly. An agent cannot be used after `close()` completes.
 
 ```ts [src/shutdown.ts]
 const agent = await createSupportAgent();

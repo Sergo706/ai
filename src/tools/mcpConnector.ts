@@ -1,13 +1,23 @@
 /* eslint-disable @typescript-eslint/no-unnecessary-condition */
+import type { Stream } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import type {
   AuthProvider,
   Client,
   OAuthClientProvider,
+  Transport,
+  VersionNegotiationOptions,
 } from "@modelcontextprotocol/client";
+import type { StdioServerParameters } from "@modelcontextprotocol/client/stdio";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
 import { getConfiguration } from "../config/config";
 import type { Logger } from "../config/configSchema";
-import type { McpAuth, McpServerConfig, McpToolset } from "../types/mcp";
+import type {
+  McpAuth,
+  McpServerConfig,
+  McpStdioServerConfig,
+  McpToolset,
+} from "../types/mcp";
 import { loadPeer } from "../utils/loadPeerDepend";
 import { toolError } from "./execution/protocol";
 import { contentToText, resolveContentParsers } from "./mcpContentParser";
@@ -23,8 +33,10 @@ interface Connection {
 }
 
 type McpClientPeer = typeof import("@modelcontextprotocol/client");
+type McpStdioPeer = typeof import("@modelcontextprotocol/client/stdio");
 
 let mcpClientModule: McpClientPeer | undefined;
+let mcpStdioModule: McpStdioPeer | undefined;
 
 async function mcpClient(): Promise<McpClientPeer> {
   mcpClientModule ??= await loadPeer<McpClientPeer>(
@@ -34,12 +46,101 @@ async function mcpClient(): Promise<McpClientPeer> {
   return mcpClientModule;
 }
 
+async function mcpStdio(): Promise<McpStdioPeer> {
+  mcpStdioModule ??= await loadPeer<McpStdioPeer>(
+    "@modelcontextprotocol/client/stdio",
+    "stdio MCP servers",
+  );
+  return mcpStdioModule;
+}
+
 const MAX_NAME_LENGTH = 64;
 const UNSAFE_NAME_CHAR = /[^a-zA-Z0-9_-]/g;
 const DEFAULT_CLIENT_INFO = { name: "ai", version: "1.0.0" };
 
+function isStdioConfig(
+  config: McpServerConfig,
+): config is McpStdioServerConfig {
+  return "command" in config && typeof config.command === "string";
+}
+
+function versionNegotiationFor(
+  config: McpServerConfig,
+): VersionNegotiationOptions {
+  return (
+    config.versionNegotiation ??
+    (isStdioConfig(config) ? { mode: "legacy" } : { mode: "auto" })
+  );
+}
+
 function toUrl(url: string | URL): URL {
   return typeof url === "string" ? new URL(url) : url;
+}
+
+function buildStdioParams(config: McpStdioServerConfig): StdioServerParameters {
+  return {
+    command: config.command,
+    stderr: config.stderr ?? "pipe",
+    ...(config.args === undefined ? {} : { args: [...config.args] }),
+    ...(config.env === undefined ? {} : { env: config.env }),
+    ...(config.cwd === undefined ? {} : { cwd: config.cwd }),
+    ...(config.maxBufferSize === undefined
+      ? {}
+      : { maxBufferSize: config.maxBufferSize }),
+  };
+}
+
+function forwardStderr(
+  stream: Stream,
+  config: McpStdioServerConfig,
+  log: Logger,
+): void {
+  const decoder = new StringDecoder("utf8");
+  let remainder = "";
+
+  const emit = (line: string): void => {
+    const trimmed = line.replace(/\r$/, "");
+    if (trimmed === "") return;
+    log.debug(
+      { namespace: config.namespace, command: config.command, stderr: trimmed },
+      "[mcp] Stdio server stderr",
+    );
+  };
+
+  stream.on("data", (chunk: Buffer) => {
+    remainder += decoder.write(chunk);
+    const lines = remainder.split("\n");
+    remainder = lines.pop() ?? "";
+    for (const line of lines) emit(line);
+  });
+
+  stream.on("end", () => {
+    remainder += decoder.end();
+    if (remainder !== "") {
+      emit(remainder);
+      remainder = "";
+    }
+  });
+}
+
+async function createTransport(
+  config: McpServerConfig,
+  clientPeer: McpClientPeer,
+  log: Logger,
+): Promise<Transport> {
+  if (isStdioConfig(config)) {
+    const { StdioClientTransport } = await mcpStdio();
+    const params = buildStdioParams(config);
+    const transport = new StdioClientTransport(params);
+    if (params.stderr === "pipe" && transport.stderr !== null) {
+      forwardStderr(transport.stderr, config, log);
+    }
+    return transport;
+  }
+
+  return new clientPeer.StreamableHTTPClientTransport(toUrl(config.url), {
+    ...authFor(config.auth),
+  });
 }
 
 function authFor(auth: McpAuth = { type: "none" }): {
@@ -224,22 +325,47 @@ export async function createMcpToolset(
     specs.push(...collectedSpecs);
   };
 
+  let closing = false;
+  let pendingClient: Client | undefined;
+
   try {
-    const { Client, StreamableHTTPClientTransport } = await mcpClient();
+    const clientPeer = await mcpClient();
     for (const config of configs) {
-      const client = new Client(config.clientInfo ?? DEFAULT_CLIENT_INFO, {
-        versionNegotiation: { mode: "auto" },
-      });
-      const transport = new StreamableHTTPClientTransport(toUrl(config.url), {
-        ...authFor(config.auth),
-      });
+      const client = new clientPeer.Client(
+        config.clientInfo ?? DEFAULT_CLIENT_INFO,
+        {
+          versionNegotiation: versionNegotiationFor(config),
+        },
+      );
+      pendingClient = client;
+      const transport = await createTransport(config, clientPeer, log);
       await client.connect(transport);
+      pendingClient = undefined;
+      if (isStdioConfig(config)) {
+        client.onerror = (err) => {
+          log.warn(
+            { err, namespace: config.namespace, command: config.command },
+            "[mcp] Stdio transport error",
+          );
+        };
+        client.onclose = () => {
+          if (closing) return;
+          log.warn(
+            { namespace: config.namespace, command: config.command },
+            "[mcp] Stdio server connection closed unexpectedly",
+          );
+        };
+      }
       connections.push({ config, client });
     }
 
     await loadAll();
   } catch (err) {
-    await Promise.allSettled(connections.map(({ client }) => client.close()));
+    closing = true;
+    const toClose = pendingClient
+      ? [...connections.map(({ client }) => client), pendingClient]
+      : connections.map(({ client }) => client);
+    await Promise.allSettled(toClose.map((client) => client.close()));
     log.error({ err }, "[mcp] Failed to connect to an MCP server");
     throw err;
   }
@@ -249,6 +375,7 @@ export async function createMcpToolset(
     specs,
     refresh: loadAll,
     close: async () => {
+      closing = true;
       await Promise.allSettled(connections.map(({ client }) => client.close()));
       connections.length = 0;
       definitions.length = 0;

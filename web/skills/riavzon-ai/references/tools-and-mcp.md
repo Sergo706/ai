@@ -117,12 +117,12 @@ Gate risky custom, built-in (`CommonToolEntry`), or MCP (`McpToolPolicy`) tools 
 
 ## MCP Servers (`tools.mcp` & `createMcpToolset`)
 
-Requires `@modelcontextprotocol/client`. Connects to Streamable HTTP MCP endpoints, converts each MCP tool into an OpenAI function definition + live `ToolSpec`, supports namespacing and exclusion lists, prefers `structuredContent`, and parses `content` blocks: text and text resources pass through; `image` blocks and `image/*` blobs become `<image mimeType="..." bytes="..." />` markers; `audio` becomes `<video_transcript>` text (skipped with a warning when whisper.cpp is unconfigured); other `resource.blob` payloads go through `parseDocuments()` as `<file>` text. Configure per server with `contentParsers: { enabled?, images?, audio?, documents? }`. Parse failures warn and skip the block; they never fail the tool call.
+Requires `@modelcontextprotocol/client` (v2+; `@modelcontextprotocol/client/stdio` loads lazily only when a stdio server is configured). Connects to **Streamable HTTP** (`url`, `auth?`) or local **stdio** (`command`, `args?`, `env?`, `cwd?`, `stderr?`, `maxBufferSize?`) MCP servers — you can mix both in one array. `versionNegotiation` is exposed on `McpServerBaseConfig` and defaults to `{ mode: "auto" }` on HTTP and `{ mode: "legacy" }` on stdio (avoiding the SDK's extra sibling probe spawn unless opted in for 2026-07-28 stdio features). Stdio `stderr` defaults to `"pipe"` (line-buffered UTF-8 forwarded to `logger.debug` with `{ namespace, command, stderr }`; transport errors and unexpected child exits log at `logger.warn`), and `env` merges over `getDefaultEnvironment()` without leaking ambient secrets. Each MCP tool becomes an OpenAI function definition + live `ToolSpec`, supports namespacing and exclusion lists, prefers `structuredContent`, and parses `content` blocks: text and text resources pass through; `image` blocks and `image/*` blobs become `<image mimeType="..." bytes="..." />` markers; `audio` becomes `<video_transcript>` text (skipped with a warning when whisper.cpp is unconfigured); other `resource.blob` payloads go through `parseDocuments()` as `<file>` text. Configure per server with `contentParsers: { enabled?, images?, audio?, documents? }`. Parse failures warn and skip the block; they never fail the tool call.
 
 ```ts
 import { createAgent, createMcpToolset } from "@riavzon/ai";
 
-// Option A: Managed inside createAgent()
+// Option A: Managed inside createAgent() (mix HTTP and local stdio servers)
 const agent = await createAgent({
   model: { model: "gpt-4.1-mini" },
   systemInstructions: "Use MCP tools when helpful.",
@@ -140,15 +140,30 @@ const agent = await createAgent({
           audio: { enabled: false },
         },
       },
+      {
+        namespace: "fs",
+        command: "npx",
+        args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
+        cwd: "/workspace",
+        stderr: "pipe", // default; routes lines to logger.debug
+        policy: { requireConfirmation: true, concurrency: 1 },
+      },
     ],
   },
 });
-// On shutdown:
+// On shutdown (closes HTTP sessions and terminates stdio child processes):
 await agent.close();
 
 // Option B: Standalone toolset (takes an array of McpServerConfig)
 const mcp = await createMcpToolset([
   { namespace: "docs", url: "https://ai.riavzon.com/mcp" },
+  {
+    namespace: "git",
+    command: "uvx",
+    args: ["mcp-server-git", "--repository", "."],
+    // Opt into 2026-07-28 stdio negotiation only when needed:
+    // versionNegotiation: { mode: "auto" },
+  },
 ]);
 try {
   // Pass mcp.specs into buildToolRegistry(ctx, [...])

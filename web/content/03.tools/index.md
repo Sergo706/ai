@@ -1,6 +1,6 @@
 ---
 title: Tools
-description: Give agents capabilities from built-in tools, custom per-request ToolSpec factories, and remote Model Context Protocol (MCP) servers, or drive executeToolLoop() directly.
+description: Give agents capabilities from built-in tools, custom per-request ToolSpec factories, and Streamable HTTP or local stdio Model Context Protocol (MCP) servers, or drive executeToolLoop() directly.
 navigation:
   icon: i-lucide-wrench
 seo:
@@ -8,7 +8,7 @@ seo:
   description: "Overview of @riavzon/ai tools: built-in common tools, ToolSpec factories, buildToolRegistry(), MCP servers, caching, concurrency limits, and executeToolLoop()."
 ---
 
-Tools in `@riavzon/ai` share one contract — `ToolSpec<TMeta>` — whether a tool comes from the built-in catalog, your own application code, or a remote MCP server.
+Tools in `@riavzon/ai` share one contract — `ToolSpec<TMeta>` — whether a tool comes from the built-in catalog, your own application code, or an HTTP or local stdio MCP server.
 
 Instead of sharing global handlers across users, each `ToolSpec` provides a `make(ctx)` factory. On every turn, `buildToolRegistry()` creates fresh handlers for the current `{ userId, conversationId, meta }` and wraps them in a predictable middleware chain: **call limit (`limitTool`) → response cache (`withToolCache`) → confirmation (`confirmTool`) → usage tracking (`trackTool`)**.
 
@@ -69,7 +69,7 @@ title: MCP Tools
 to: /tools/mcp-tools
 ---
 
-Connect to Streamable HTTP Model Context Protocol servers with bearer, header, or OAuth auth, namespacing, exclusions, and shared policies.
+Connect to Streamable HTTP or local stdio Model Context Protocol servers with bearer, header, or OAuth auth, namespacing, exclusions, and shared policies.
 :::
 
 :::card

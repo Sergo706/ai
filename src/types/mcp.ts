@@ -1,6 +1,7 @@
 import type {
   AuthProvider,
   OAuthClientProvider,
+  VersionNegotiationOptions,
 } from "@modelcontextprotocol/client";
 import type { ChatCompletionFunctionTool } from "openai/resources/chat/completions";
 import type { ParseFileLimits } from "../utils/documentParser";
@@ -70,16 +71,15 @@ export interface McpContentParserOptions {
   documents?: McpDocumentParserOptions;
 }
 
-/** One MCP server to connect to. */
-export interface McpServerConfig {
+/** How a stdio MCP child process's stderr stream is handled. */
+export type McpStdioStderr = "pipe" | "inherit" | "ignore";
+
+/** Fields shared by every MCP server transport configuration. */
+export interface McpServerBaseConfig {
   /**
    * Prefix applied to every tool name this server exposes.
    */
   namespace?: string;
-  /** Streamable HTTP endpoint, e.g. `https://mcp.example.com/mcp`. */
-  url: string | URL;
-  /** Defaults to `{ type: "none" }`. */
-  auth?: McpAuth;
   /**
    * Which of the server's tools to drop.
    *
@@ -106,7 +106,66 @@ export interface McpServerConfig {
    * @default every parser enabled with its own defaults
    */
   contentParsers?: McpContentParserOptions;
+  /**
+   * Protocol version negotiation policy forwarded to the MCP `Client`.
+   *
+   * Defaults to `{ mode: "auto" }` for Streamable HTTP servers and
+   * `{ mode: "legacy" }` for stdio servers (avoiding the extra sibling-process
+   * probe spawn unless opted in for 2026-07-28 stdio features).
+   */
+  versionNegotiation?: VersionNegotiationOptions;
 }
+
+/** One Streamable HTTP MCP server to connect to. */
+export interface McpHttpServerConfig extends McpServerBaseConfig {
+  /** Optional explicit transport discriminator. */
+  transport?: "http";
+  /** Streamable HTTP endpoint, e.g. `https://mcp.example.com/mcp`. */
+  url: string | URL;
+  /** Defaults to `{ type: "none" }`. */
+  auth?: McpAuth;
+  command?: never;
+  args?: never;
+  env?: never;
+  cwd?: never;
+  stderr?: never;
+  maxBufferSize?: never;
+}
+
+/** One local stdio MCP server spawned as a child process. */
+export interface McpStdioServerConfig extends McpServerBaseConfig {
+  /** Optional explicit transport discriminator. */
+  transport?: "stdio";
+  /** Executable to spawn */
+  command: string;
+  /** Arguments passed to `command` (spawned with `shell: false`). */
+  args?: readonly string[];
+  /**
+   * Extra environment variables merged over the SDK's safe default allowlist
+   * (`getDefaultEnvironment()`). Ambient secrets in `process.env` are not
+   * inherited unless explicitly passed here.
+   */
+  env?: Record<string, string>;
+  /** Working directory for the spawned process. */
+  cwd?: string;
+  /**
+   * How to handle child stderr.
+   *
+   * `"pipe"` (the default) forwards non-empty stderr lines to
+   * `getConfiguration().logger.debug`. `"inherit"` writes directly to the
+   * parent process's stderr; `"ignore"` discards it.
+   *
+   * @default "pipe"
+   */
+  stderr?: McpStdioStderr;
+  /** Maximum read buffer size in bytes for a single JSON-RPC message (default 10 MB). */
+  maxBufferSize?: number;
+  url?: never;
+  auth?: never;
+}
+
+/** One MCP server to connect to over Streamable HTTP or local stdio. */
+export type McpServerConfig = McpHttpServerConfig | McpStdioServerConfig;
 
 /** The result of connecting to one or more servers. */
 export interface McpToolset {
