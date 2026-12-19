@@ -1,3 +1,4 @@
+
 export default defineNuxtConfig({
   extends: ["docus"],
   modules: ["nuxt-studio"],
@@ -320,10 +321,9 @@ export default defineNuxtConfig({
   docus: {
     assistant: {
       enabled: true,
-      apiPath: "/api/assistant",
+      apiPath: "/api/chat",
     },
   },
-
   typescript: {
     tsConfig: {
       compilerOptions: {
