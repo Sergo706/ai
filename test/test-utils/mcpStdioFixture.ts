@@ -503,27 +503,34 @@ function handleMessage(message: JsonRpcMessage): void {
     const steps = config.progressStepsOnCall ?? [];
 
     if (steps.length > 0) {
-      let elapsed = 0;
-      for (const step of steps) {
-        elapsed += step.delayMs;
-        setTimeout(() => {
-          if (progressToken !== undefined) {
-            send({
-              jsonrpc: "2.0",
-              method: "notifications/progress",
-              params: {
-                progressToken,
-                progress: step.progress,
-                ...(step.total === undefined ? {} : { total: step.total }),
-                ...(step.message === undefined
-                  ? {}
-                  : { message: step.message }),
-              },
-            });
-          }
-        }, elapsed);
-      }
-      setTimeout(finishCall, elapsed);
+      const emitStep = (index: number): void => {
+        const step = steps[index];
+        if (progressToken !== undefined) {
+          send({
+            jsonrpc: "2.0",
+            method: "notifications/progress",
+            params: {
+              progressToken,
+              progress: step.progress,
+              ...(step.total === undefined ? {} : { total: step.total }),
+              ...(step.message === undefined ? {} : { message: step.message }),
+            },
+          });
+        }
+        if (index + 1 < steps.length) {
+          setTimeout(
+            () => {
+              emitStep(index + 1);
+            },
+            steps[index + 1].delayMs,
+          );
+        } else {
+          finishCall();
+        }
+      };
+      setTimeout(() => {
+        emitStep(0);
+      }, steps[0].delayMs);
     } else {
       finishCall();
     }

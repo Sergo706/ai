@@ -144,6 +144,10 @@ describe("MCP progress and server instructions", () => {
           { delayMs: 25, progress: 1, total: 2, message: "pass 1" },
           { delayMs: 25, progress: 2, total: 2, message: "pass 2" },
         ],
+        // Keep the response out of the same stdout chunk as the final progress
+        // notification; the SDK defers notifications to a microtask while
+        // deleting `_progressHandlers` synchronously on response.
+        callDelayMs: 250,
         onProgress: (progress, context) => {
           received.push({
             progress: progress.progress,
@@ -158,6 +162,7 @@ describe("MCP progress and server instructions", () => {
         tools: [{ name: "export", result: "done" }],
         instructions: "Unnamed server rule.",
         progressStepsOnCall: [{ delayMs: 20, progress: 50 }],
+        callDelayMs: 250,
         onProgress: () => {
           throw new Error("UI spinner exploded");
         },
