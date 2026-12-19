@@ -1,99 +1,133 @@
 ---
-title: Database & Models
-description: Type-safe Kysely schema, automatic migrations, dialect-portable helpers (PostgreSQL + SQLite), and low-level data models for conversations, RAG documents, and runs.
+title: Database & Schema
+description: Full Kysely schema reference for all five @riavzon/ai tables, automatic PostgreSQL and SQLite migrations, dialect-portable helpers, and querying with your own Kysely<Database> instance.
 navigation:
   icon: i-lucide-database
 seo:
-  title: Database & Models — Riavzon AI
-  description: Explore @riavzon/ai's Kysely Database schema (documents, document_chunks, conversations, messages, runs), dialect helpers, and standalone model functions.
+  title: Database & Schema — Riavzon AI
+  description: Explore every column, index, migration, and dialect helper in @riavzon/ai's PostgreSQL (pgvector) and SQLite (sqlite-vec) Database schema.
 ---
 
-`@riavzon/ai` manages persistence through [Kysely](https://kysely.dev) with one strongly typed [`Database`](/api-reference#database) schema that runs on both **PostgreSQL** (`pgvector`) and **SQLite** (`sqlite-vec`). Calling `await` [`configuration(...)`](/configuration) connects to your database, applies SQLite pragmas (`WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `sqlite-vec`) when given a file path, and runs the built-in schema migrations automatically.
+`@riavzon/ai` persists conversations, RAG documents, and durable runs through [Kysely](https://kysely.dev) using one strongly typed [`Database`](/api-reference/database#database) schema that runs identically on **PostgreSQL** (`pgvector`) and **SQLite** (`sqlite-vec`). Calling `await` [`configuration(...)`](/configuration) opens the connection, applies SQLite pragmas (`WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `sqlite-vec`) when given a path, and runs all built-in migrations automatically.
 
-## Schema overview
+## Dialect type mapping
 
-The `Database` interface exports five tables covering RAG storage, chat threads, and durable runs:
+Across all five tables, three portable column types adapt automatically to your chosen database engine:
 
-| Table             | Purpose                                                                        | Key columns                                                                                                                                                                                                         |
-| ----------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `documents`       | Ingested knowledge documents, with an optional origin label and JSON metadata.  | `id`, `user_id`, `title`, `source`, `partial_meta_data`, `raw_content`, `content_hash`, `created_at`                                                                                                                |
-| `document_chunks` | Token-bounded embedded chunks pointing to `documents.id`.                      | `id`, `document_id`, `chunk_index`, `chunk_text`, `embedding`, `created_at`                                                                                                                                         |
-| `conversations`   | Chat threads plus rolling compaction watermarks.                               | `id`, `user_id`, `title`, `compacted_summary`, `compacted_through_message_id`, `created_at`, `updated_at`                                                                                                           |
-| `messages`        | Individual `"user"` and `"assistant"` turns with optional traces, embeddings, and parsed attachment parts. | `id`, `conversation_id`, `role`, `content`, `parts`, `trace`, `embedding`, `tools_used`, `created_at`                                                                                                                        |
-| `runs`            | Durable run state, SQL leases, checkpoints, and partial outputs.               | `id`, `kind`, `status`, `conversation_id`, `message_id`, `query`, `user_id`, `input`, `partial`, `checkpoint`, `stop_reason`, `error`, `owner`, `claimed_at`, `attempts`, `started_at`, `updated_at`, `finished_at` |
+| Logical type | PostgreSQL | SQLite | Read / write helper |
+| --- | --- | --- | --- |
+| Primary key (`id`) | `serial PRIMARY KEY` | `integer PRIMARY KEY AUTOINCREMENT` | Generated automatically |
+| Timestamp | `timestamptz` | `text` (ISO 8601) | [`timestamp()`](/api-reference/database#timestamp) |
+| JSON payload | `jsonb` | `text` | [`toJson()`](/api-reference/database#tojson) / [`fromJson()`](/api-reference/database#fromjson) |
+| Vector | `vector(<dimensions>)` | `blob` (`Float32Array`) | [`toVec()`](/api-reference/database#tovec) / [`getDistance()`](/api-reference/database#getdistance) |
 
-### Storing parsed attachment parts
+## Five-table schema reference
 
-`messages.content` always holds the caller's raw prompt. Parsed attachments live in `messages.parts`, a nullable JSON column on both dialects. Keeping them separate means the prompt stays searchable and the embedding is computed from the question, while the model still receives the full multimodal payload on replay.
+### 1. `documents` ([`DocumentsTable`](/api-reference/database#documentstable))
 
-- `parts` is a [`ParsedFilePart[]`](/api-reference#parsedfilepart): `{ type: "text", text }` for extracted documents and transcripts, or `{ type: "image_url", image_url: { url, detail } }` for images.
-- `content` is exactly the text the user typed. The provider payload is built on read with [`buildUserContent(parts, content)`](/agents/attachments).
-- `null` means the turn carried no attachments. Rows written before the column existed are also `null` and replay as text-only.
+Stores ingested knowledge-base documents, owner-scoped SHA-256 deduplication hashes, optional origin labels, and arbitrary JSON metadata.
 
-The built-in schema migration adds the column safely on existing databases. [`saveUserMessage()`](/database/models) writes it for agent turns; use the same column when you persist custom turns:
+| Column | Type | Constraints / defaults | Description |
+| --- | --- | --- | --- |
+| `id` | Serial / Integer | `PRIMARY KEY` | Document ID referenced by `document_chunks.document_id`. |
+| `created_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Insert timestamp. |
+| `source` | `varchar(64)` | Nullable | Origin label (such as `"uploaded"` or `"scraped"`), normalized to trimmed lowercase on insert. |
+| `partial_meta_data` | JSON | Nullable | Arbitrary document metadata (crawl URL, upstream record ID, author). |
+| `user_id` | `varchar(500)` | Nullable | Optional tenant or user owner ID. |
+| `raw_content` | `text` | `NOT NULL` | Full extracted or formatted Markdown text. |
+| `content_hash` | `varchar(64)` | `NOT NULL UNIQUE` | Owner-scoped SHA-256 content hash used to skip duplicate ingestion. |
+| `title` | `text` | `NOT NULL` | Document title or filename. |
 
-```ts [src/save-turn.ts]
-import { buildUserContent, parseFiles, saveUserMessage } from "@riavzon/ai";
+### 2. `document_chunks` ([`DocumentChunksTable`](/api-reference/database#documentchunkstable))
 
-const parts = await parseFiles([{ type: "image", source: chartUrl }]);
-await saveUserMessage(conversationId, "What changed this quarter?", embedding, parts);
+Stores token-bounded, embedded slices belonging to a document.
 
-// On replay, rebuild what the model saw
-const content = buildUserContent(parts, "What changed this quarter?");
-```
+| Column | Type | Constraints / defaults | Description |
+| --- | --- | --- | --- |
+| `id` | Serial / Integer | `PRIMARY KEY` | Chunk row ID. |
+| `created_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Insert timestamp. |
+| `document_id` | `integer` | `REFERENCES documents(id) ON DELETE NO ACTION`, nullable | Parent document ID. |
+| `chunk_index` | `integer` | `NOT NULL DEFAULT 0` | Dense zero-based position (`0..n-1`) within the document. |
+| `chunk_text` | `text` | `NOT NULL` | Chunk text body returned by vector search and chunk paging. |
+| `embedding` | Vector | Nullable | Retrieval embedding vector (`retrievalModel`). |
 
-::note
-`messages.parts` stores attachment output only, never the user's prompt. If you put the prompt inside `parts`, every replay would include it twice — once from the part and once from `content`.
+**Indexes:** `document_chunks_document_id_chunk_index_idx` on `(document_id, chunk_index)`, plus PostgreSQL HNSW cosine index `embeddingIndexChunk` on `embedding`.
+
+### 3. `conversations` ([`ConversationsTable`](/api-reference/database#conversationstable))
+
+Stores chat threads and rolling compaction watermarks.
+
+| Column | Type | Constraints / defaults | Description |
+| --- | --- | --- | --- |
+| `id` | Serial / Integer | `PRIMARY KEY` | Thread ID passed as `conversationId`. |
+| `user_id` | `varchar(500)` | `NOT NULL` | Owner user ID enforced on reads. |
+| `title` | `varchar(500)` | Nullable | Display title derived from the opening prompt. |
+| `compacted_summary` | `text` | Nullable | Rolling summary of messages already folded by compaction. |
+| `compacted_through_message_id` | `integer` | Nullable | `messages.id` watermark of the last compacted message. |
+| `created_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Thread creation time. |
+| `updated_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Last message or compaction write time. |
+
+### 4. `messages` ([`MessagesTable`](/api-reference/database#messagestable))
+
+Stores individual `"user"` and `"assistant"` turns, parsed attachment parts, tool/reasoning traces, and matching embeddings for semantic caching.
+
+| Column | Type | Constraints / defaults | Description |
+| --- | --- | --- | --- |
+| `id` | Serial / Integer | `PRIMARY KEY` | Message row ID. |
+| `conversation_id` | `integer` | `NOT NULL REFERENCES conversations(id)` | Parent conversation ID. |
+| `role` | `varchar(50)` | `NOT NULL` | `"user"` or `"assistant"`. |
+| `content` | `text` | `NOT NULL` | Raw user prompt or final assistant text. |
+| `parts` | JSON (`ParsedFilePart[]`) | Nullable | Parsed attachment parts (extracted `<file>`, `<video_transcript>`, and `image_url` entries) kept separate from the raw prompt in `content`. Added by migration `002_message_parts`. |
+| `trace` | JSON ([`MessageTrace`](/api-reference/database#messagetrace)) | Nullable | Assistant reasoning rounds, unredacted tool steps, and any `TraceExtension` fields. |
+| `created_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Insert timestamp. |
+| `embedding` | Vector | Nullable | Matching embedding (`matchingModel`) on user messages for semantic cache lookups. |
+| `tools_used` | JSON (`string[]`) | Nullable | Names of tools invoked during an assistant turn (checked against semantic cache `poisonTools`). |
+
+**Indexes:** PostgreSQL HNSW cosine index `messageEmbeddingIndex` on `embedding` (`m = 16, ef_construction = 64`).
+
+### 5. `runs` ([`RunsTable`](/api-reference/database#runstable))
+
+Stores durable run state, optimistic SQL leases (`owner`, `claimed_at`), versioned workflow checkpoints, and partial outputs.
+
+| Column | Type | Constraints / defaults | Description |
+| --- | --- | --- | --- |
+| `id` | `varchar(64)` | `PRIMARY KEY` | Caller-generated run UUID. |
+| `kind` | `varchar(32)` | `NOT NULL` | [`RunKind`](/api-reference/database#runkind) (`"chat"`, `"workflow"`, or augmented kind). |
+| `status` | `varchar(32)` | `NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'finished', 'aborted', 'failed', 'interrupted'))` | Lifecycle status ([`RunStatus`](/api-reference/database#runstatus)). |
+| `conversation_id` | `integer` | `REFERENCES conversations(id) ON DELETE CASCADE`, nullable | Optional conversation link. |
+| `message_id` | `integer` | Nullable | Assistant `messages.id` written once a durable chat run finishes. |
+| `query` | `text` | `NOT NULL` | User prompt or workflow query. |
+| `user_id` | `varchar(500)` | Nullable | Owner user ID. |
+| `input` | JSON | Nullable | Serialized workflow inputs (including `name` for resumer matching). |
+| `partial` | JSON | Nullable | Partial or final compact output snapshot. |
+| `checkpoint` | JSON ([`Checkpoint`](/api-reference/runs#checkpoint-1)) | Nullable | Latest versioned workflow checkpoint envelope. |
+| `stop_reason` | `varchar(64)` | Nullable | Recorded termination reason. |
+| `error` | `text` | Nullable | Error message when `status` is `"failed"`. |
+| `owner` | `varchar(128)` | Nullable | Active [`INSTANCE_ID`](/api-reference/database#instance_id) holding the lease, or `null`. |
+| `claimed_at` | Timestamp | Nullable | Last lease heartbeat timestamp written with the database clock. |
+| `attempts` | `integer` | `NOT NULL DEFAULT 0` | Number of crash takeovers or manual retries. |
+| `started_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Run creation time. |
+| `updated_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Last update time. |
+| `finished_at` | Timestamp | Nullable | Terminal completion timestamp. |
+
+**Indexes:** `runs_conversation_idx` on `(conversation_id, started_at)`, `runs_status_idx` on `(status, started_at)`, and `runs_lease_idx` on `(status, claimed_at)`.
+
+## Query with your own `Kysely<Database>` instance
+
+::important
+`@riavzon/ai` keeps its internal database handle private — **`getDb` is internal and never exported**. To run custom SQL queries against the package's tables, create your own `new Kysely<Database>(...)` using the same `pg.Pool` or SQLite handle you passed to `configuration()`.
 ::
-
-### Storing document source and metadata
-
-Two nullable `documents` columns record where a document came from and any JSON you want to keep with it:
-
-- `source` is a `varchar(64)` label such as `"uploaded"` or `"scraped"`. [`searchDbDocs()`](/rag/ingestion-and-search) trims and lowercases the filter to match stored labels case-insensitively, while [`fetchRelevantChunks()`](/rag/ingestion-and-search) compares with exact SQL equality (`=`).
-- `partial_meta_data` is `jsonb` on PostgreSQL and `text` on SQLite. Insert it through [`toJson()`](/api-reference#tojson) and read it back with [`fromJson()`](/api-reference#fromjson), the same helpers every other JSON column uses.
-
-[`saveUploadedScrappedFile()`](/rag/ingestion-and-search) and [`savePreparedDocument()`](/rag/ingestion-and-search) write both columns for you. When you write your own query, pass them the same way:
-
-```ts [src/insert-document.ts]
-import { createHash } from "node:crypto";
-import { toJson } from "@riavzon/ai";
-import type { Kysely } from "kysely";
-import type { Database } from "@riavzon/ai";
-
-export async function storePricingDocument(
-  db: Kysely<Database>,
-  markdown: string,
-): Promise<void> {
-  await db
-    .insertInto("documents")
-    .values({
-      title: "Enterprise Pricing",
-      raw_content: markdown,
-      content_hash: createHash("sha256").update(markdown).digest("hex"),
-      user_id: "user_42",
-      source: "scraped",
-      partial_meta_data: toJson({ url: "https://docs.acme.com/pricing" }),
-    })
-    .execute();
-}
-```
-
-::note
-Both columns are nullable so documents ingested before they existed keep working. A `null` source means "not recorded", which is why searches that filter by `source` skip those rows.
-::
-
-### Querying with your own typed `Kysely<Database>` instance
-
-Because `@riavzon/ai` exports the full [`Database`](/api-reference#database) interface along with each individual table interface, you can pass the same `pg.Pool` or SQLite handle to your own `Kysely<Database>` instance for custom application queries:
 
 ```ts [src/custom-query.ts]
 import { Kysely, PostgresDialect } from "kysely";
 import { Pool } from "pg";
 import type { Database } from "@riavzon/ai";
 
-const pool = new Pool({ connectionString: process.env.DATABASE_URL });
-const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool }) });
+// Share one pg.Pool between configuration({ db: pool }) and your own Kysely instance
+export const pool = new Pool({ connectionString: process.env.DATABASE_URL });
+export const db = new Kysely<Database>({
+  dialect: new PostgresDialect({ pool }),
+});
 
 export async function countUserDocuments(userId: string): Promise<number> {
   const row = await db
@@ -106,23 +140,9 @@ export async function countUserDocuments(userId: string): Promise<number> {
 }
 ```
 
-### Extending `RunKindRegistry`
+## Use dialect-portable helpers
 
-The `runs.kind` column is typed as [`RunKind`](/api-reference#runkind) (`keyof RunKindRegistry`, `"chat" | "workflow"` by default). Augment [`RunKindRegistry`](/api-reference#runkindregistry) if you add custom run kinds with dedicated resumer strategies:
-
-```ts [src/types/runs.d.ts]
-declare module "@riavzon/ai" {
-  interface RunKindRegistry {
-    ingestion: true;
-  }
-}
-
-export {};
-```
-
-## Dialect-portable helpers
-
-PostgreSQL (`pgvector` + `jsonb`) and SQLite (`sqlite-vec` float32 blobs + JSON text) encode vectors, JSON columns, and cosine distances differently. Use `toJson()`, `fromJson()`, [`toVec()`](/api-reference#tovec), [`getDistance()`](/api-reference#getdistance), and [`timestamp()`](/api-reference#timestamp) in custom Kysely queries so your code stays 100% portable across both dialects:
+PostgreSQL (`pgvector` + `jsonb`) and SQLite (`sqlite-vec` float32 blobs + JSON text) encode JSON, vectors, and cosine distance differently. Use the five exported helpers — [`toJson()`](/api-reference/database#tojson), [`fromJson()`](/api-reference/database#fromjson), [`toVec()`](/api-reference/database#tovec), [`getDistance()`](/api-reference/database#getdistance), and [`timestamp()`](/api-reference/database#timestamp) — so your custom Kysely queries stay portable across both engines:
 
 ```ts [src/dialect-helpers.ts]
 import { sql } from "kysely";
@@ -135,14 +155,14 @@ import {
   type MessageTrace,
 } from "@riavzon/ai";
 
-// 1. JSON serialization / deserialization (safe on both jsonb and TEXT columns)
+// 1. JSON serialization & parsing (safe on both PostgreSQL jsonb and SQLite TEXT)
 const serialized: string | null = toJson({ tags: ["billing"] });
 const parsed = fromJson<MessageTrace>(rawTraceColumn);
 
 // 2. Vector encoding (pgvector string literal on Postgres, Float32Array blob on SQLite)
 const encodedVec = toVec(embeddingVector);
 
-// 3. Cosine distance SQL fragment (`embedding <=> $vec::vector` vs `vec_distance_cosine(...)`)
+// 3. Cosine distance SQL fragment
 const distance = getDistance(queryVector);
 const rows = await db
   .selectFrom("document_chunks")
@@ -156,30 +176,41 @@ const nowIso = timestamp();
 const oneHourAgoIso = timestamp(-60 * 60 * 1000);
 ```
 
+## Extend `RunKindRegistry`
+
+The `runs.kind` column uses [`RunKind`](/api-reference/database#runkind) (`keyof RunKindRegistry`, `"chat" | "workflow"` by default). Augment [`RunKindRegistry`](/api-reference/database#runkindregistry) when you add custom run kinds with dedicated recovery resumers:
+
+```ts [src/types/runs.d.ts]
+declare module "@riavzon/ai" {
+  interface RunKindRegistry {
+    ingestion: true;
+  }
+}
+
+export {};
+```
+
 ## Automatic migrations
 
-`configuration()` runs migrations automatically on startup and records applied versions in `@riavzon/ai_migrations`, so later boots skip already-applied migrations:
-
-- **PostgreSQL**: Enables the `vector` extension, sizes vector columns from `embeddingConfig.dimensions`, and creates HNSW cosine indexes on `document_chunks.embedding` and `messages.embedding`.
-- **Both dialects**: Creates B-tree indexes on document chunks and run lookup columns (`conversation_id`, `status`, and lease timestamps), and adds `messages.parts` for parsed attachments.
-
-Every table and index is created with `IF NOT EXISTS`, so running the migrator twice against the same database leaves it unchanged. You can call `configuration()` again on every boot, or point several services at one database, without a duplicate-object failure.
+`configuration()` runs built-in migrations automatically and records applied versions in the `@riavzon/ai_migrations` table. Every table and index uses `IF NOT EXISTS`, so calling `configuration()` on every boot or across multiple replicas never causes duplicate-object errors.
 
 ::warning
-PostgreSQL vector column widths are set from `embeddingConfig.dimensions` during the initial migration. Configure the exact dimensions of your chosen embedding model before running `configuration()` against a fresh database.
+PostgreSQL `vector(<dimensions>)` column widths are set from `embeddingConfig.dimensions` during the initial migration (`001_init`). Configure the exact vector dimensions of your chosen embedding model before running `configuration()` against a fresh database.
 ::
 
-## Next steps
+## Explore database models
 
 ::card-group
-:::card
----
-
-icon: i-lucide-table
-title: Model Reference
-to: /database/models
----
-
-Browse every exported data-access function for conversations, RAG documents, semantic caching, and durable runs.
+:::card{title="Conversation Models" icon="i-lucide-messages-square" to="/database/conversation-models"}
+List threads, load histories with `messages.parts`, persist turns, save compactions, and query the semantic cache.
+:::
+:::card{title="Document Models" icon="i-lucide-file-search" to="/database/document-models"}
+Ingest files, persist pre-embedded documents, run vector queries, and page full documents.
+:::
+:::card{title="Run Models" icon="i-lucide-activity" to="/database/run-models"}
+Query run history, manage SQL leases and heartbeats, atomically persist chat runs, and save checkpoints.
+:::
+:::card{title="Database & Models API Reference" icon="i-lucide-book-open" to="/api-reference/database"}
+Inspect every exported SQL function signature, parameter table, and Kysely table interface.
 :::
 ::

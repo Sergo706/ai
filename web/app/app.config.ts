@@ -65,7 +65,9 @@ export default defineAppConfig({
       favicon: "/favicon.ico",
     },
   },
-
+  navigation: {
+    sub: 'header',
+  },
   github: {
     url: "https://github.com/Sergo706/ai",
     branch: "main",

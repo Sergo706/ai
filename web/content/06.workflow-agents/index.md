@@ -8,217 +8,59 @@ seo:
   description: Orchestrate six-stage AI research workflows from local knowledge and discovery through evaluation and synthesis with AgenticWorkflowLoop.
 ---
 
-Standard single-prompt tool loops work well for interactive chat, while deep research and multi-source audits need explicit stages, hard termination budgets, and durable mid-run checkpoints. [`AgenticWorkflowLoop`](/api-reference#agenticworkflowloop) is a typed, budget-enforced state machine built for those workflows.
+Standard single-prompt tool loops fit interactive chat, while deep research and multi-source audits need explicit stages, hard termination budgets, and mid-run checkpoints. [`AgenticWorkflowLoop`](/api-reference/workflow-agents#agenticworkflowloop) is a typed, budget-enforced state machine built for those pipelines.
 
 ## Choose the right pattern
 
-[`runWorkflow()`](/runs/checkpoints-and-workflows) and `AgenticWorkflowLoop` serve different roles. `runWorkflow()` adds durability — leases, heartbeats, checkpoints, and crash recovery — around any async function. `AgenticWorkflowLoop` is an optional discovery-and-evaluation engine you run inside `runWorkflow()` when a task cannot follow a fixed script.
+[`runWorkflow()`](/runs/using-runs-with-chat-and-workflows) and `AgenticWorkflowLoop` solve different problems. `runWorkflow()` wraps any async function in leases, heartbeats, checkpoints, and crash recovery. `AgenticWorkflowLoop` is an optional discovery-and-evaluation engine you run inside `runWorkflow()` when the exact set of queries and targets is not known up front:
 
-| Pattern                                      | Use it when                                                                                                  | Examples                                                          |
-| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| [`createAgent()`](/agents)                   | You want an interactive chat turn or bounded tool-calling loop.                                              | Support chat, Q&A over docs, single-turn reports                  |
-| [`runWorkflow()`](/runs/checkpoints-and-workflows) alone | The steps are known up front and every item must run in order.                                   | Fixed-list price monitors, scheduled site audits, batch jobs      |
-| [`AgenticWorkflowLoop`](/api-reference#agenticworkflowloop) inside `runWorkflow()` | The job must search, judge evidence sufficiency, generate follow-up queries, and stop once it knows enough. | Deep research, market-wide price discovery, competitive analysis |
+| Pattern | Use it when | Examples |
+| --- | --- | --- |
+| [`createAgent()`](/agents) | You need an interactive chat turn or bounded tool-calling loop. | Support chat, Q&A over docs, single-turn reports |
+| [`runWorkflow()`](/runs/using-runs-with-chat-and-workflows) alone | Every step and target is known up front and must execute in order. | Fixed-list price monitors, scheduled site audits, batch jobs |
+| [`AgenticWorkflowLoop`](/api-reference/workflow-agents#agenticworkflowloop) inside `runWorkflow()` | The job must search, judge evidence sufficiency, propose follow-up intents, and stop once it knows enough. | Deep research, market-wide discovery, competitive analysis |
 
-Skip `AgenticWorkflowLoop` for deterministic pipelines. Running a plain checkpointed loop inside [`runWorkflow()`](/runs/checkpoints-and-workflows) avoids extra evaluator LLM calls and keeps execution predictable.
+Skip `AgenticWorkflowLoop` for deterministic pipelines. Running a plain checkpointed loop inside `runWorkflow()` avoids extra evaluator calls and keeps execution predictable.
 
 ## Lifecycle stages
 
-Every `AgenticWorkflowLoop` run progresses through six deterministic steps, stopping early as soon as the `evaluator` declares evidence sufficient, a budget hits its ceiling, no new sources remain, or `signal` aborts:
+Every `AgenticWorkflowLoop` run progresses through up to six deterministic stages, exiting early as soon as the `evaluator` declares evidence sufficient, a budget reaches its cap, no new sources remain, or `signal` aborts:
 
-```text [Execution Flow]
-1. seeds      ─► Execute optional pre-seeded targets (seedTargets) → evaluate → early exit if sufficient
-2. local      ─► Page through localKnowledge batches (skipped if skipLocal: true) → evaluate → early exit if sufficient
-3. cold start ─► Only if evidenceSet is empty and maxExternalRounds > 0: evaluate(..., coldStart = true) to generate initial intents (falls back to [transformIntent(query) ?? query])
+```text
+1. seeds      ─► Execute optional pre-seeded targets (seedTargets) → evaluate → exit if sufficient
+2. local      ─► Page through localKnowledge batches (skipped if skipLocal: true) → evaluate → exit if sufficient
+3. cold start ─► Only if evidenceSet is empty and maxExternalRounds > 0: ask evaluator for initial intents
 4. external   ─► Discover intents via externalDiscovery → executeBatch() → evaluate each round
-5. critic     ─► Skipped if evidenceSet is empty; can request at most ONE refinement pass (resets contextIsSufficient = false first)
-6. final      ─► Skipped automatically when context, localItems, and externalArtifacts are all empty (leaving report undefined)
+5. critic     ─► Skipped if evidenceSet is empty; can trigger at most ONE refinement pass
+6. final      ─► Skipped when context, localItems, and externalArtifacts are all empty (report stays undefined)
 ```
-
-Each stage records progress into [`WorkflowState`](/workflow-agents/checkpoints-and-resume), emits structured [`WorkflowProgressEvent`](/api-reference#workflowprogressevent) updates via `onProgress`, and snapshots resumable [`WorkflowCheckpoint`](/api-reference#workflowcheckpoint) payloads via `onCheckpoint`.
 
 ::warning
-`AgenticWorkflowLoop` is a fully autonomous, non-interactive state machine. Once `loop.run()` starts, it executes all configured stages to completion until `evaluator` marks evidence sufficient, a budget reaches its limit, no new sources remain, or `signal` aborts. There is no built-in pause, approval gate, or interactive user-input step between stages. If your workflow requires human approval before continuing or performing side effects, split it into separate runs gated by your application layer (and optionally persist intermediate outputs in your own database or run checkpoint).
-::
-
-## Build a research workflow
-
-Combine [`fetchRelevantChunks()`](/rag/ingestion-and-search), [`extractManyWithSummarize()`](/tools/built-in-tools/extractor#extract-and-summarize-urls-directly), and stateless `createAgent()` instances inside `new AgenticWorkflowLoop(config)`. Only external web search remains bring-your-own because search vendors vary by project.
-
-::code-collapse{name="src/research-workflow.ts"}
-
-```ts [src/research-workflow.ts]
-import {
-  AgenticWorkflowLoop,
-  createAgent,
-  extractManyWithSummarize,
-  fetchRelevantChunks,
-  generateEmbedding,
-  type AgenticWorkflowConfig,
-  type RelevantChunk,
-  type SummarizeExtraction,
-  type WorkflowBudgets,
-} from "@riavzon/ai";
-import { z } from "zod";
-import { searchWeb, type SearchTarget } from "./searchProvider";
-
-interface ScrapedPage {
-  url: string;
-  markdown: string;
-}
-
-interface ResearchReport {
-  summary: string;
-  sources: string[];
-}
-
-const EvaluatorVerdictSchema = z.object({
-  isSufficient: z.boolean(),
-  nextIntents: z.array(z.string().min(2)).max(3),
-});
-
-const budgets: WorkflowBudgets = {
-  maxLocalRounds: 3,
-  maxExternalRounds: 4,
-  localBatchSize: 8,
-  maxIntentsPerRound: 3,
-  maxTargetsPerIntent: 5,
-  maxEvaluatorItems: 20,
-  maxConsecutiveInsufficientLocalBatches: 2,
-  maxSkippedExternalRounds: 2,
-  maxRepeatedIntentRounds: 2,
-  maxDiscoveryFailuresPerIntent: 2,
-};
-
-// Build reusable stateless agents once at startup
-const [evaluatorAgent, synthesizerAgent] = await Promise.all([
-  createAgent({
-    model: { model: "gpt-4o-mini", temperature: 0.1 },
-    systemInstructions:
-      "Judge whether the gathered evidence answers the query. Return JSON matching { isSufficient: boolean, nextIntents: string[] }.",
-  }),
-  createAgent({
-    model: { model: "gpt-4o-mini", temperature: 0.2 },
-    systemInstructions:
-      "Write a concise, evidence-grounded summary citing the provided sources.",
-  }),
-]);
-
-export async function runResearch(query: string, signal?: AbortSignal) {
-  const queryVec = await generateEmbedding(query);
-
-  const config: AgenticWorkflowConfig<
-    RelevantChunk,
-    SearchTarget[],
-    SearchTarget,
-    ScrapedPage,
-    ResearchReport
-  > = {
-    name: "research",
-    query,
-    budgets,
-    signal,
-    localKnowledge: {
-      fetchBatch: (offset, limit) =>
-        fetchRelevantChunks(queryVec, limit, offset, 0.4),
-      getId: (chunk) => chunk.id,
-      getScore: (chunk) => chunk.similarity,
-      formatEvidence: (chunk) => `[${chunk.title ?? "Doc"}] ${chunk.chunkText}`,
-    },
-    externalDiscovery: {
-      discover: (intent, ctx) => searchWeb(intent, ctx.signal),
-      extractCandidates: (_intent, payload) => payload,
-    },
-    targetExecutor: {
-      getKey: (target) => target.url,
-      executeBatch: async (targets, state, ctx) => {
-        const outcomes = await extractManyWithSummarize(
-          targets.map((t) => t.url),
-          { signal: ctx.signal },
-        );
-        const byUrl = new Map<string, SummarizeExtraction>();
-        for (const outcome of outcomes) {
-          if (outcome.ok) byUrl.set(outcome.url, outcome.value);
-        }
-
-        let added = false;
-        for (const target of targets) {
-          const markdown = byUrl.get(target.url)?.content.trim();
-          if (markdown) {
-            state.appendEvidence(`Source (${target.url}):\n${markdown}`);
-            state.externalArtifacts.push({ url: target.url, markdown });
-            added = true;
-          }
-          ctx.emit({ label: target.title, addedEvidence: Boolean(markdown) });
-        }
-        return added;
-      },
-    },
-    evaluator: {
-      evaluate: async (input, ctx) => {
-        const { structured } = await evaluatorAgent.complete({
-          message: JSON.stringify({
-            query: input.query,
-            issuedOrExhaustedIntents: input.issuedOrExhaustedIntents,
-            evidence: input.evidenceText,
-          }),
-          signal: ctx.signal,
-          json: {
-            validate: true,
-            schema: EvaluatorVerdictSchema,
-            schemaName: "research_evaluator",
-            maxRetries: 2,
-          },
-        });
-        if (!structured) {
-          throw new Error("Evaluator returned no structured verdict.");
-        }
-        return structured;
-      },
-    },
-    finalAnswer: {
-      synthesize: async (result, ctx) => {
-        const { text } = await synthesizerAgent.complete({
-          message: JSON.stringify({ query, evidence: result.context }),
-          signal: ctx.signal,
-        });
-        return {
-          summary: text,
-          sources: result.externalArtifacts.map((a) => a.url),
-        };
-      },
-    },
-  };
-
-  const loop = new AgenticWorkflowLoop(config);
-  return loop.run();
-}
-```
-
+`AgenticWorkflowLoop` is a fully autonomous, non-interactive state machine. Once `loop.run()` starts, it executes to completion until `evaluator` marks evidence sufficient, a budget reaches its ceiling, no new sources remain, or `signal` aborts. There is no built-in pause or approval gate between stages. If your workflow requires human approval before continuing, finish the first run cleanly, persist its result in your application, collect the decision, and start a follow-up run once approved.
 ::
 
 ## Run result (`WorkflowRunResult`)
 
-`loop.run()` always resolves to a structured [`WorkflowRunResult<TLocalItem, TExternalArtifact, TReport>`](/api-reference#workflowrunresult) — including when aborted (`stopReason: "aborted"`). Internally, the loop and adapters abort via `context.signal?.throwIfAborted()` or [`WorkflowAbortedError`](/workflow-agents/checkpoints-and-resume), which `loop.run()` catches to mark state aborted and return cleanly with all evidence collected so far:
+`loop.run()` always resolves to a structured [`WorkflowRunResult`](/api-reference/workflow-agents#workflowrunresult) — including when cancelled (`stopReason: "aborted"`), preserving all evidence gathered before cancellation:
 
-| Field               | Type                                                                  | Description                                                      |
-| ------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------- |
-| `isSufficient`      | `boolean`                                                             | `true` when `evaluator` judged gathered evidence sufficient.     |
-| `source`            | `"local" \| "external" \| "mixed" \| "none"`                          | Origin of accepted evidence.                                     |
-| `stopReason`        | `"sufficient" \| "budget_exhausted" \| "no_new_sources" \| "aborted"` | Exact reason the loop terminated.                                |
-| `context`           | `string`                                                              | Concatenated accepted evidence blocks passed to final synthesis. |
-| `localItems`        | `TLocalItem[]`                                                        | Accepted items returned by `localKnowledge`.                     |
-| `externalArtifacts` | `TExternalArtifact[]`                                                 | Raw artifacts pushed by `targetExecutor`.                        |
-| `missingIntents`    | `string[]`                                                            | Remaining unanswered intents when `isSufficient` is `false`.     |
-| `localSearches`     | `number`                                                              | Number of local batches actually executed.                       |
-| `externalRounds`    | `number`                                                              | Number of external discovery rounds executed.                    |
-| `criticNotes`       | `string \| undefined`                                                 | Review notes from `critic`, if configured.                       |
-| `errors`            | `string[]`                                                            | Recoverable errors collected during discovery or execution.      |
-| `report`            | `TReport \| undefined`                                                | Output returned by `finalAnswer.synthesize()`, if configured.    |
+| Field | Type | Description |
+| --- | --- | --- |
+| `isSufficient` | `boolean` | `true` when `evaluator` judged gathered evidence sufficient. |
+| `source` | `"local" \| "external" \| "mixed" \| "none"` | Origin of accepted evidence. |
+| `stopReason` | `"sufficient" \| "budget_exhausted" \| "no_new_sources" \| "aborted"` | Exact reason the loop terminated. |
+| `context` | `string` | Concatenated accepted evidence blocks passed to final synthesis. |
+| `localItems` | `TLocalItem[]` | Accepted items returned by `localKnowledge`. |
+| `externalArtifacts` | `TExternalArtifact[]` | Raw artifacts pushed by `targetExecutor`. |
+| `missingIntents` | `string[]` | Remaining unanswered intents when `isSufficient` is `false`. |
+| `localSearches` | `number` | Number of local batches actually executed. |
+| `externalRounds` | `number` | Number of external discovery rounds executed. |
+| `criticNotes` | `string \| undefined` | Review notes from `critic`, when configured. |
+| `errors` | `string[]` | Recoverable errors collected during discovery or execution. |
+| `report` | `TReport \| undefined` | Output returned by `finalAnswer.synthesize()`, when configured and evidence exists. |
 
-## Stream workflow progress over SSE
+## Quick streaming wiring
 
-Connect `onProgress` directly to [`runProgressFrames()`](/sse) inside [`workflowStream()`](/sse) (or [`workflowStreamWithRegistry()`](/runs/event-store-and-reattach) for resumable runs) so frontend clients see every stage and target live:
+Pass [`runProgressFrames()`](/sse/streaming-agents-workflows-and-custom-data) into `onProgress` inside [`workflowStream()`](/sse/streaming-agents-workflows-and-custom-data) so clients see every stage and target live:
 
 ```ts [src/stream-workflow.ts]
 import {
@@ -252,36 +94,19 @@ export function streamResearch(query: string): Response {
 ## Explore workflow agents
 
 ::card-group
-:::card
----
-
-icon: i-lucide-sliders
-title: Adapters & Budgets
-to: /workflow-agents/adapters-and-budgets
----
-
-Detailed reference for all 6 typed adapters, intent fingerprinting, and all 10 termination budget caps.
+:::card{title="Workflow Adapters" icon="i-lucide-plug-zap" to="/workflow-agents/adapters"}
+Implement all six typed adapters, `seedTargets`, `skipLocal`, and live progress emission.
 :::
-
-:::card
----
-
-icon: i-lucide-rotate-ccw
-title: Checkpoints & Resume
-to: /workflow-agents/checkpoints-and-resume
----
-
-Persist `WorkflowCheckpoint` snapshots via `onCheckpoint`, restore with `resumeFrom`, and handle `WorkflowAbortedError`.
+:::card{title="Budgets & Termination" icon="i-lucide-gauge" to="/workflow-agents/budgets-and-termination"}
+Tune all ten `WorkflowBudgets` ceilings and understand intent lifecycle and termination invariants.
 :::
-
-:::card
----
-
-icon: i-lucide-flask-conical
-title: Complete Research Workflow
-to: /workflow-agents/complete-research-workflow
----
-
-A complete runnable `AgenticWorkflowLoop` combining retrieval, adaptive web extraction, critic review, and SSE streaming.
+:::card{title="Checkpoints & Resume" icon="i-lucide-rotate-ccw" to="/workflow-agents/checkpoints-and-resume"}
+Persist `WorkflowCheckpoint` snapshots via `onCheckpoint`, restore via `resumeFrom`, and handle `WorkflowAbortedError`.
+:::
+:::card{title="Research Workflow Example" icon="i-lucide-flask-conical" to="/examples/research-workflow"}
+Inspect a full multi-file `AgenticWorkflowLoop` combining vector search, adaptive extraction, critic review, and SSE.
+:::
+:::card{title="Workflow Agents API Reference" icon="i-lucide-book-open" to="/api-reference/workflow-agents"}
+Review every exported class, adapter interface, and budget type.
 :::
 ::

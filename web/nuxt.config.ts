@@ -1,5 +1,3 @@
-const isDev = process.env.NODE_ENV === "development";
-
 export default defineNuxtConfig({
   extends: ["docus"],
   modules: ["nuxt-studio"],
@@ -133,13 +131,13 @@ export default defineNuxtConfig({
           {
             title: "Streaming & SSE",
             description:
-              "Typed Server-Sent Events helpers, heartbeat streams, out-of-band event sinks, trace collection, abort control, and composable low-level chat primitives.",
+              "Typed Server-Sent Events wire helpers, heartbeat streams for agents, workflows, and custom application data, custom event augmentation, out-of-band event sinks, trace collection, abort control, and composable low-level chat pipelines.",
             href: "/sse",
           },
           {
             title: "RAG",
             description:
-              "Chunking, embedding, adaptive filtering, and vector search. Search is dialect-aware: `toVec` writes a pgvector literal on PostgreSQL and a `Float32Array` blob on SQLite, so the same query code returns `RelevantChunk` rows either way.",
+              "Embeddings, token-aware chunking, deduplicated ingestion, adaptive filtering, and vector search. Search is dialect-aware: `toVec` writes a pgvector literal on PostgreSQL and a `Float32Array` blob on SQLite, so the same query code returns `RelevantChunk` rows either way.",
             href: "/rag",
           },
           {
@@ -155,15 +153,15 @@ export default defineNuxtConfig({
             href: "/runs",
           },
           {
-            title: "Database & Models",
+            title: "Database & Schema",
             description:
-              "Type-safe Kysely schema for documents, chunks, conversations, messages, and runs, dialect-portable helpers for PostgreSQL and SQLite, and standalone data-access models.",
+              "Complete Kysely schema for documents, chunks, conversations, messages, and runs, dialect-portable helpers for PostgreSQL and SQLite, and standalone conversation, document, and run data-access models.",
             href: "/database",
           },
           {
             title: "Utilities",
             description:
-              "Standalone schema repair, thinking-block stripping, token accounting, JSON-to-Markdown formatting, PDF and spreadsheet helpers, generated file downloads, and vector math.",
+              "Standalone schema repair, thinking-block stripping, token accounting, JSON-to-Markdown formatting, PDF and spreadsheet helpers, binary file parsers, generated file downloads, and vector math.",
             href: "/utilities",
           },
           {
@@ -173,9 +171,15 @@ export default defineNuxtConfig({
             href: "/configuration",
           },
           {
+            title: "Examples",
+            description:
+              "Complete runnable multi-file applications and recipes: interactive CLI app with MCP and bash tools, production web agent with SSE clients, custom tools, standalone tool-loop client, confirmation agent, multi-tenant RAG server, research workflow, and durable workflow runner.",
+            href: "/examples",
+          },
+          {
             title: "API Reference",
             description:
-              "Complete root export index for @riavzon/ai covering every function, class, constant, Zod schema, and TypeScript type.",
+              "Modular TypeScript API reference organized by subsystem covering every function, class, constant, Zod schema, and type exported from `@riavzon/ai`.",
             href: "/api-reference",
           },
         ],
