@@ -7,7 +7,7 @@ seo:
   description: "Start with @riavzon/ai: explore the architecture, install optional peers, choose SQLite or PostgreSQL with Redis, and ship your first streaming agent."
 ---
 
-`@riavzon/ai` is an embeddable TypeScript runtime for AI agents, tool calling, MCP integrations, hybrid RAG, multi-step research workflows, and durable SSE runs. Follow the guides below to understand the architecture, install only the optional peers your stack needs, and ship your first streaming agent.
+`@riavzon/ai` is an embeddable TypeScript runtime for AI agents, tools, RAG, and durable workflows. Follow the guides below to understand the architecture, install only the optional peers your stack needs, and ship your first streaming agent.
 
 ## Follow the onboarding path
 
@@ -25,6 +25,6 @@ Choose between SQLite + in-memory cache for single-node apps and PostgreSQL + Re
 Configure the runtime, create an agent with built-in and custom tools, and stream SSE responses in five minutes.
 :::
 :::card{title="AI & LLM Integrations" icon="i-lucide-sparkles" to="/getting-started/ai-integrations"}
-Connect coding agents and pipelines to these docs via downloadable Agent Skills, MCP, `llms.txt`, raw Markdown, and OpenAPI.
+Connect coding agents and pipelines to these docs via Agent Skills, MCP, and machine-readable Markdown or OpenAPI endpoints.
 :::
 ::

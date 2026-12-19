@@ -3,7 +3,7 @@
  *
  * @example
  * ```ts
- * import { createAgent } from "@riavzon/ai/agents";
+ * import { createAgent } from "@riavzon/ai";
  *
  * const agent = await createAgent({
  *   model: { model: "gpt-4o-mini" },

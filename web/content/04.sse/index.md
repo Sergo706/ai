@@ -8,11 +8,11 @@ seo:
   description: Encode SSE frames, set streaming response headers, convert agent turns with framesToStream(), and stream long workflows with workflowStream() in @riavzon/ai.
 ---
 
-Because `@riavzon/ai` never mounts HTTP routes or assumes a web framework, streaming primitives return standard Web API `ReadableStream<Uint8Array>` bodies and plain header objects. You can hand them directly to `new Response(...)` in Next.js, Nuxt/Nitro, Hono, Fastify, Express, or Bun.
+Because `@riavzon/ai` never mounts HTTP routes or assumes a web framework, its streaming helpers return standard Web API `ReadableStream<Uint8Array>` bodies and plain header objects. Pass them directly to `new Response(...)` in any `Response`-compatible runtime or framework, such as Next.js, Nuxt, or Hono.
 
 ## Wire format & frame helpers
 
-Every frame sent by `@riavzon/ai` uses standard Server-Sent Events (`text/event-stream`) with JSON payloads inside `data:` lines and optional `id:` cursors for resume support.
+Every frame sent by `@riavzon/ai` uses standard Server-Sent Events (`text/event-stream`) with JSON payloads inside `data:` lines and optional `id:` cursors for resume support, built with [`frame()`](/api-reference#frame), [`encode()`](/api-reference#encode), [`SSE_HEARTBEAT`](/api-reference#sse_heartbeat), and [`setSseHeaders()`](/api-reference#setsseheaders).
 
 ```ts [src/sse-basics.ts]
 import { encode, frame, setSseHeaders, SSE_HEARTBEAT } from "@riavzon/ai";
@@ -43,19 +43,19 @@ const headers = setSseHeaders();
 
 ## Event types (`AgentEvent` & `SseEvent`)
 
-Every streaming turn emits a discriminated union of typed frames on `data:`:
+Every streaming turn emits a discriminated union of typed frames on `data:`. [`AgentEvent`](/api-reference#agentevent) combines [`BuiltInAgentEvent`](/api-reference#builtinagentevent) with any custom events registered on [Type Augmentation](/sse/type-augmentation); [`SseEvent`](/api-reference#sseevent) adds the transport-level `init`, `truncated`, and `done` frames:
 
 | Frame `type`        | Payload fields                                                                                       | Meaning                                                                              |
 | ------------------- | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
 | `init`              | `conversationId: number`, `runId?: string`                                                           | First frame of a chat turn; gives the client the persisted thread and run IDs.       |
 | `chunk`             | `text: string`                                                                                       | Incremental assistant output token or complete cached text.                          |
 | `reasoning`         | `round: number`, `delta: string`                                                                     | Reasoning delta emitted by thinking-capable models.                                  |
-| `tool_start`        | `id`, `name`, `args?`, `callIndex`, `callTotal`                                                      | Tool call began (`args` omitted when `ToolStreamPolicy.emitArgs` is `false`).        |
+| `tool_start`        | `id`, `name`, `args?`, `callIndex`, `callTotal`                                                      | Tool call began (`args` omitted when `emitArgs` on [`ToolStreamPolicy`](/api-reference#toolstreampolicy) is `false`). |
 | `tool_end`          | `id`, `name`, `ok`, `durationMs`, `preview`, `callIndex`, `callTotal`                                | Tool call finished (`preview` trimmed or omitted per `ToolStreamPolicy.emitResult`). |
-| `workflow_start`    | `runId`, `workflow`, `query`                                                                         | Long-running workflow started (emitted via `runProgressFrames()`).                   |
-| `workflow_progress` | `runId?`, `workflow`, `stage`, `label?`, `addedEvidence`, `round?`, `intent?`, `message?`, `custom?` | Progress event from an `AgenticWorkflowLoop` adapter.                                |
+| `workflow_start`    | `runId`, `workflow`, `query`                                                                         | Long-running workflow started (emitted via [`runProgressFrames()`](/api-reference#runprogressframes)).                   |
+| `workflow_progress` | `runId?`, `workflow`, `stage`, `label?`, `addedEvidence`, `round?`, `intent?`, `message?`, `custom?` | Progress event from an [`AgenticWorkflowLoop`](/workflow-agents) adapter. |
 | `agent_progress`    | `agent`, `state` (`"running" \| "done" \| "failed"`)                                                 | Named sub-agent status update inside a workflow.                                     |
-| `truncated`         | `afterId: string`, `firstAvailableId: string`                                                        | Emitted by `streamFromRun()` and `streamFromStore()` when a reconnecting cursor predates the trimmed event log. |
+| `truncated`         | `afterId: string`, `firstAvailableId: string`                                                        | Emitted by [`streamFromRun()`](/runs/event-store-and-reattach) and [`streamFromStore()`](/runs/event-store-and-reattach) when a reconnecting cursor predates the trimmed event log. |
 | `error`             | `message: string`                                                                                    | Terminal error message safe to display to end users.                                 |
 | `done`              | _(none)_                                                                                             | Terminal frame signaling a completed stream.                                         |
 
@@ -65,13 +65,13 @@ Every streaming turn emits a discriminated union of typed frames on `data:`:
 
 | Helper                         | Input                                                        | Default heartbeat                       | `id:` cursors      | Durable / reattach                                   | Client disconnect behavior                                                  | Best for                                                                    |
 | ------------------------------ | ------------------------------------------------------------ | --------------------------------------- | ------------------ | ---------------------------------------------------- | --------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| `framesToStream()`             | `AsyncIterable<SseFrame>` from `agent.chat()`                | `10_000` ms                             | No                 | No incremental resume (emits no `id:` cursors)       | Calls `onCancel()` if provided                                              | Non-run `createAgent()` routes                                              |
-| `runAgentStream()`             | `AsyncIterable<AgentEvent>` + `EventSink` + `TraceCollector` | None (add via custom wrapper if needed) | No                 | No                                                   | Cancels via `RequestAbort` / `signal`                                       | Custom low-level chat pipelines without `createAgent()`                     |
-| `workflowStream()`             | `execute(emit) => Promise<SseFrame>`                         | `15_000` ms                             | No                 | No                                                   | Closes response (work runs to completion unless you pass a signal)          | Simple streaming workflows that do not need client reconnect                |
-| `workflowStreamWithRegistry()` | `runId`, `kind`, `execute({ emit, signal })`                 | `10_000` ms                             | Yes (via registry) | Yes (`streamFromRun` / `streamFromStore`)            | Detaches reader while work keeps running until stopped via `run.controller` | Durable workflows launched from an HTTP request with reattach + stop button |
-| `streamFromRun()`              | Local `RunHandle` from `getRun(runId)`                       | `10_000` ms                             | Yes                | Yes (same-process replay + live tail)                | Unsubscribes reader; run keeps executing                                    | Durable `createAgent()` start routes and fast-path same-replica reattach    |
-| `streamFromStore()`            | `runId`, `since`, `isRunAlive`                               | `10_000` ms                             | Yes                | Yes (cross-replica Redis Streams replay + live tail) | Stops tail loop; run keeps executing                                        | Reattach when the request lands on another replica or after restart         |
-| `staticReplyStream()`          | `(conversationId, text)`                                     | None                                    | No                 | No                                                   | Closes immediately after `done`                                             | Instant replay of semantically cached or static chat replies                |
+| [`framesToStream()`](/api-reference#framestostream)             | `AsyncIterable` of [`SseFrame`](/api-reference#sseframe) from `agent.chat()` | `10_000` ms | No | No incremental resume (emits no `id:` cursors) | Calls `onCancel()` if provided | Non-run [`createAgent()`](/agents) routes |
+| [`runAgentStream()`](/sse/chat-primitives)             | `AsyncIterable<AgentEvent>` + [`EventSink`](/api-reference#eventsink) + [`TraceCollector`](/sse/trace-and-abort) | None (add via custom wrapper if needed) | No | No | Cancels via [`RequestAbort`](/api-reference#requestabort) / `signal` | Custom low-level chat pipelines without `createAgent()` |
+| [`workflowStream()`](/api-reference#workflowstream)             | `execute(emit) => Promise<SseFrame>`                         | `15_000` ms                             | No                 | No                                                   | Closes response (work runs to completion unless you pass a signal)          | Simple streaming workflows that do not need client reconnect                |
+| [`workflowStreamWithRegistry()`](/runs/event-store-and-reattach) | `runId`, `kind`, `execute({ emit, signal })`                 | `10_000` ms                             | Yes (via registry) | Yes (`streamFromRun` / `streamFromStore`)            | Detaches reader while work keeps running until stopped via `run.controller` | Durable workflows launched from an HTTP request with reattach + stop button |
+| [`streamFromRun()`](/runs/event-store-and-reattach)              | Local [`RunHandle`](/api-reference#runhandle) from [`getRun(runId)`](/runs/event-store-and-reattach) | `10_000` ms | Yes | Yes (same-process replay + live tail) | Unsubscribes reader; run keeps executing | Durable `createAgent()` start routes and fast-path same-replica reattach |
+| [`streamFromStore()`](/runs/event-store-and-reattach)            | `runId`, `since`, `isRunAlive`                               | `10_000` ms                             | Yes                | Yes (cross-replica Redis Streams replay + live tail) | Stops tail loop; run keeps executing                                        | Reattach when the request lands on another replica or after restart         |
+| [`staticReplyStream()`](/api-reference#staticreplystream)          | `(conversationId, text)`                                     | None                                    | No                 | No                                                   | Closes immediately after `done`                                             | Instant replay of semantically cached or static chat replies                |
 
 ## Streaming helpers
 
@@ -167,28 +167,7 @@ export function cachedResponse(
 :::
 ::
 
-## Type custom workflow and sub-agent names
-
-`WorkflowName` and `WorkflowAgent` support TypeScript declaration merging through the empty `WorkflowNameRegistry` and `WorkflowAgentRegistry` interfaces. Augment them once in your project to get strict autocomplete across `runProgressFrames()` and `AgentEvent` frames:
-
-```ts [src/types/ai-augmentation.d.ts]
-declare module "@riavzon/ai" {
-  interface WorkflowNameRegistry {
-    research: true;
-    audit: true;
-  }
-
-  interface WorkflowAgentRegistry {
-    planner: true;
-    crawler: true;
-    synthesizer: true;
-  }
-}
-
-export {};
-```
-
-## Explore streaming & chat internals
+## Explore streaming and chat
 
 ::card-group
 :::card
@@ -199,7 +178,7 @@ title: Low-Level Chat Primitives
 to: /sse/chat-primitives
 ---
 
-Compose `runAgentStream()`, `createEventSink()`, `resolveConversation()`, `compactHistory()`, and `tryCachedReply()` inside your own custom chat pipeline.
+Compose the low-level chat primitives inside your own custom pipeline.
 :::
 
 :::card
@@ -211,5 +190,16 @@ to: /sse/trace-and-abort
 ---
 
 Record reasoning and tool steps with `TraceCollector`, extend traces with `TraceExtension`, and handle HTTP disconnects cleanly with `createRequestAbort()`.
+:::
+
+:::card
+---
+
+icon: i-lucide-file-code-2
+title: Type Augmentation
+to: /sse/type-augmentation
+---
+
+Register custom workflow names, sub-agent names, and typed live agent events with TypeScript declaration merging.
 :::
 ::

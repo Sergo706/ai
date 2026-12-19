@@ -8,7 +8,7 @@ seo:
   description: Explore @riavzon/ai's Kysely Database schema (documents, document_chunks, conversations, messages, runs), dialect helpers, and standalone model functions.
 ---
 
-`@riavzon/ai` manages persistence through [Kysely](https://kysely.dev) with one strongly typed `Database` schema that runs on both **PostgreSQL** (`pgvector`) and **SQLite** (`sqlite-vec`). Calling `await configuration(...)` connects to your database, applies SQLite pragmas (`WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `sqlite-vec`) when given a file path, and runs the built-in schema migrations automatically.
+`@riavzon/ai` manages persistence through [Kysely](https://kysely.dev) with one strongly typed [`Database`](/api-reference#database) schema that runs on both **PostgreSQL** (`pgvector`) and **SQLite** (`sqlite-vec`). Calling `await` [`configuration(...)`](/configuration) connects to your database, applies SQLite pragmas (`WAL`, `synchronous = NORMAL`, `foreign_keys = ON`, `sqlite-vec`) when given a file path, and runs the built-in schema migrations automatically.
 
 ## Schema overview
 
@@ -26,11 +26,11 @@ The `Database` interface exports five tables covering RAG storage, chat threads,
 
 `messages.content` always holds the caller's raw prompt. Parsed attachments live in `messages.parts`, a nullable JSON column on both dialects. Keeping them separate means the prompt stays searchable and the embedding is computed from the question, while the model still receives the full multimodal payload on replay.
 
-- `parts` is a `ParsedFilePart[]`: `{ type: "text", text }` for extracted documents and transcripts, or `{ type: "image_url", image_url: { url, detail } }` for images.
-- `content` is exactly the text the user typed. The provider payload is built on read with `buildUserContent(parts, content)`.
+- `parts` is a [`ParsedFilePart[]`](/api-reference#parsedfilepart): `{ type: "text", text }` for extracted documents and transcripts, or `{ type: "image_url", image_url: { url, detail } }` for images.
+- `content` is exactly the text the user typed. The provider payload is built on read with [`buildUserContent(parts, content)`](/agents/attachments).
 - `null` means the turn carried no attachments. Rows written before the column existed are also `null` and replay as text-only.
 
-The `002_message_parts` migration adds the column and is safe to run on an existing database. `saveUserMessage()` writes it for agent turns; use the same column when you persist custom turns:
+The built-in schema migration adds the column safely on existing databases. [`saveUserMessage()`](/database/models) writes it for agent turns; use the same column when you persist custom turns:
 
 ```ts [src/save-turn.ts]
 import { buildUserContent, parseFiles, saveUserMessage } from "@riavzon/ai";
@@ -50,10 +50,10 @@ const content = buildUserContent(parts, "What changed this quarter?");
 
 Two nullable `documents` columns record where a document came from and any JSON you want to keep with it:
 
-- `source` is a `varchar(64)` label such as `"uploaded"` or `"scraped"`. Search filters compare against it exactly.
-- `partial_meta_data` is `jsonb` on PostgreSQL and `text` on SQLite. Insert it through `toJson()` and read it back with `fromJson()`, the same helpers every other JSON column uses.
+- `source` is a `varchar(64)` label such as `"uploaded"` or `"scraped"`. [`searchDbDocs()`](/rag/ingestion-and-search) trims and lowercases the filter to match stored labels case-insensitively, while [`fetchRelevantChunks()`](/rag/ingestion-and-search) compares with exact SQL equality (`=`).
+- `partial_meta_data` is `jsonb` on PostgreSQL and `text` on SQLite. Insert it through [`toJson()`](/api-reference#tojson) and read it back with [`fromJson()`](/api-reference#fromjson), the same helpers every other JSON column uses.
 
-`saveUploadedScrappedFile()` and `savePreparedDocument()` write both columns for you. When you write your own query, pass them the same way:
+[`saveUploadedScrappedFile()`](/rag/ingestion-and-search) and [`savePreparedDocument()`](/rag/ingestion-and-search) write both columns for you. When you write your own query, pass them the same way:
 
 ```ts [src/insert-document.ts]
 import { createHash } from "node:crypto";
@@ -85,7 +85,7 @@ Both columns are nullable so documents ingested before they existed keep working
 
 ### Querying with your own typed `Kysely<Database>` instance
 
-Because `@riavzon/ai` exports the full `Database` interface (plus every table type `DocumentsTable`, `DocumentChunksTable`, `ConversationsTable`, `MessagesTable`, and `RunsTable`), you can pass the same `pg.Pool` or SQLite handle to your own `Kysely<Database>` instance for custom application queries:
+Because `@riavzon/ai` exports the full [`Database`](/api-reference#database) interface along with each individual table interface, you can pass the same `pg.Pool` or SQLite handle to your own `Kysely<Database>` instance for custom application queries:
 
 ```ts [src/custom-query.ts]
 import { Kysely, PostgresDialect } from "kysely";
@@ -108,7 +108,7 @@ export async function countUserDocuments(userId: string): Promise<number> {
 
 ### Extending `RunKindRegistry`
 
-The `runs.kind` column is typed as `RunKind = keyof RunKindRegistry` (`"chat" | "workflow"` by default). Augment `RunKindRegistry` if you add custom run kinds with dedicated resumer strategies:
+The `runs.kind` column is typed as [`RunKind`](/api-reference#runkind) (`keyof RunKindRegistry`, `"chat" | "workflow"` by default). Augment [`RunKindRegistry`](/api-reference#runkindregistry) if you add custom run kinds with dedicated resumer strategies:
 
 ```ts [src/types/runs.d.ts]
 declare module "@riavzon/ai" {
@@ -122,7 +122,7 @@ export {};
 
 ## Dialect-portable helpers
 
-PostgreSQL (`pgvector` + `jsonb`) and SQLite (`sqlite-vec` float32 blobs + JSON text) encode vectors, JSON columns, and cosine distances differently. Use these exported helpers in custom Kysely queries so your code stays 100% portable across both dialects:
+PostgreSQL (`pgvector` + `jsonb`) and SQLite (`sqlite-vec` float32 blobs + JSON text) encode vectors, JSON columns, and cosine distances differently. Use `toJson()`, `fromJson()`, [`toVec()`](/api-reference#tovec), [`getDistance()`](/api-reference#getdistance), and [`timestamp()`](/api-reference#timestamp) in custom Kysely queries so your code stays 100% portable across both dialects:
 
 ```ts [src/dialect-helpers.ts]
 import { sql } from "kysely";
@@ -180,6 +180,6 @@ title: Model Reference
 to: /database/models
 ---
 
-Browse every exported data-access function for conversations, messages, semantic cache, RAG documents, runs, leases, and checkpoints.
+Browse every exported data-access function for conversations, RAG documents, semantic caching, and durable runs.
 :::
 ::

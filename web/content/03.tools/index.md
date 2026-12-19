@@ -5,95 +5,12 @@ navigation:
   icon: i-lucide-wrench
 seo:
   title: Tools, Registry & Tool Execution — Riavzon AI
-  description: "Overview of @riavzon/ai tools: built-in common tools, ToolSpec factories, buildToolRegistry(), MCP servers, caching, concurrency limits, and executeToolLoop()."
+  description: Overview of @riavzon/ai tools built-in and custom ToolSpec tools, MCP servers, policies, and executeToolLoop().
 ---
 
-Tools in `@riavzon/ai` share one contract — `ToolSpec<TMeta>` — whether a tool comes from the built-in catalog, your own application code, or an HTTP or local stdio MCP server.
+Tools in `@riavzon/ai` share one contract — [`ToolSpec<TMeta>`](/api-reference#toolspec) — whether a tool comes from the built-in catalog, your own application code, or an HTTP or local stdio MCP server.
 
-Instead of sharing global handlers across users, each `ToolSpec` provides a `make(ctx)` factory. On every turn, `buildToolRegistry()` creates fresh handlers for the current `{ userId, conversationId, meta }` and wraps them in a predictable middleware chain: **call limit (`limitTool`) → response cache (`withToolCache`) → confirmation (`confirmTool`) → usage tracking (`trackTool`)**.
-
-## Choose your tool sources
-
-You can combine built-in tools, custom specs, and MCP servers inside `createAgent({ tools })`, or assemble them yourself with `buildToolRegistry()`.
-
-::card-group
-:::card
----
-
-icon: i-lucide-box
-title: Built-in Tools
-to: /tools/built-in-tools
----
-
-Enable nine ready-to-use tools for math, currency conversion, current time, RAG search, document browsing, web extraction, PDFs, and styled spreadsheets.
-:::
-
-:::card
----
-
-icon: i-lucide-code
-title: Custom Tools & Registry
-to: /tools/custom-tools
----
-
-Build typed per-request tools with `ToolSpec`, Zod validation, `toolError()`, concurrency limits, and browser streaming rules.
-:::
-
-:::card
----
-
-icon: i-lucide-shield-check
-title: Confirmation Policy
-to: /tools/confirmation-policy
----
-
-Ask users for approval before custom, built-in, or MCP tools run with per-tool hooks, shared callbacks, and CLI or web/SSE prompts.
-:::
-
-:::card
----
-
-icon: i-lucide-layers
-title: Tool Middlewares
-to: /tools/tool-middlewares
----
-
-Follow the built-in middleware order, write reusable `ToolSpec` wrappers, and compose low-level tool helpers manually.
-:::
-
-:::card
----
-
-icon: i-lucide-plug
-title: MCP Tools
-to: /tools/mcp-tools
----
-
-Connect to Streamable HTTP or local stdio Model Context Protocol servers with bearer, header, or OAuth auth, namespacing, exclusions, and shared policies.
-:::
-
-:::card
----
-
-icon: i-lucide-repeat
-title: Low-Level Tool Loop
-to: /tools/tool-loop
----
-
-Run the streaming or non-streaming tool loop directly in your own AI client without `createAgent()`.
-:::
-
-:::card
----
-
-icon: i-lucide-chef-hat
-title: Tool Recipes & Standalone Client
-to: /tools/tool-recipes
----
-
-Follow complete multi-file examples covering custom tools, confirmation prompts, and a standalone `executeToolLoop()` client.
-:::
-::
+Instead of sharing global handlers across users, each `ToolSpec` provides a `make(ctx)` factory. On every turn, [`buildToolRegistry()`](/tools/tool-middlewares) creates fresh handlers for the current `{ userId, conversationId, meta }` and wraps them in a predictable middleware chain: **call limit ([`limitTool`](/tools/tool-middlewares)) → response cache ([`withToolCache`](/tools/tool-middlewares)) → confirmation ([`confirmTool`](/tools/confirmation-policy)) → usage tracking ([`trackTool`](/tools/tool-middlewares))**.
 
 ## Understand the tool middleware chain
 
@@ -103,7 +20,7 @@ When `buildToolRegistry(ctx, specs, options)` builds handlers for a turn, it wra
 2. **Call limit (`limitTool`)**: When `spec.maxCalls` is set, stops extra calls past the limit and returns a `TOOL_LIMIT_REACHED` error telling the model to answer using the results it already has.
 3. **Response cache (`withToolCache`)**: When `spec.cache` is set, caches successful responses by tool name, scope, and normalized arguments. Failed calls are never cached.
 4. **Confirmation check (`confirmTool`)**: When `spec.onConfirm` or `spec.requireConfirmation` applies, calls your per-tool `spec.onConfirm` hook or falls back to the turn or agent `onConfirm` callback before running the tool. Denied calls return `USER_DENIED`, and missing callbacks block the call with `CONFIRMATION_REQUIRED`.
-5. **Usage tracking (`trackTool`)**: Adds the tool name to `registry.usedTools` so `ChatTurnResult.toolsUsed` records every tool the model called, including cache hits.
+5. **Usage tracking (`trackTool`)**: Adds the tool name to `registry.usedTools` so `toolsUsed` on [`ChatTurnResult`](/api-reference#chatturnresult) records every tool the model called, including cache hits.
 
 ::note
 Because caching wraps the call limit, repeated cached answers never count against `maxCalls`, and failed results never enter the cache. Because confirmation runs outside both, denied calls never count against `maxCalls` or return cached values — and if an uncached tool has already reached `maxCalls`, `@riavzon/ai` returns `TOOL_LIMIT_REACHED` immediately without prompting the user. See [Tool Middlewares](/tools/tool-middlewares) for details.
@@ -112,12 +29,14 @@ Because caching wraps the call limit, repeated cached answers never count agains
 ::note
 During normal tool-calling rounds that stay within budget, `@riavzon/ai` adds **no** hidden `system` prompts — only your tool definitions and tool results go to the model, and no built-in tool makes hidden LLM calls. `@riavzon/ai` adds extra prompts or tool-role error messages in only three cases:
 
-- **Tool-loop budget reached:** `executeToolLoop()` adds a trailing `{ role: "system" }` synthesis prompt when round or call budgets run out (or when no tools are configured), and returns `CALL_LIMIT_EXCEEDED` `role: "tool"` messages for skipped calls (see [Injected prompts and error messages](/tools/tool-loop#injected-prompts-and-error-messages)).
+- **Tool-loop budget reached:** [`executeToolLoop()`](/tools/tool-loop) adds a trailing `{ role: "system" }` synthesis prompt when round or call budgets run out (or when no tools are configured), and returns `CALL_LIMIT_EXCEEDED` `role: "tool"` messages for skipped calls (see [Injected prompts and error messages](/tools/tool-loop#injected-prompts-and-error-messages)).
 - **Per-tool call limit (`limitTool`):** Reaching `ToolSpec.maxCalls` returns a `TOOL_LIMIT_REACHED` `role: "tool"` message telling the model not to call the tool again (see [Handle tool errors and troubleshoot issues](/tools/custom-tools#handle-tool-errors-and-troubleshoot-issues)).
 - **Confirmation check (`confirmTool`):** Denying a gated tool returns a `USER_DENIED` `role: "tool"` message telling the model to ask for an alternative or stop, and missing `onConfirm` callbacks return `CONFIRMATION_REQUIRED` (see [Confirmation Policy](/tools/confirmation-policy)).
 ::
 
 ## Combine all three sources in `createAgent()`
+
+Pass built-in tools, custom specs, and MCP server configs together under `tools`:
 
 ```ts [src/tools-combined.ts]
 import { createAgent, searchDb, type ToolSpec } from "@riavzon/ai";
@@ -178,5 +97,88 @@ export const agent = await createAgent<AppMeta>({
 ```
 
 ::warning
-Every tool name across `tools.common`, `tools.specs`, and `tools.mcp` must be unique. `createAgent()` validates for collisions at construction time and throws if two sources claim the same tool name.
+Every tool name across `tools.common`, `tools.specs`, and `tools.mcp` must be unique. [`createAgent()`](/agents) validates for collisions at construction time and throws if two sources claim the same tool name.
+::
+
+## Explore tool guides
+
+Combine built-in tools, custom specs, and MCP servers inside `createAgent({ tools })`, or assemble them directly with `buildToolRegistry()`.
+
+::card-group
+:::card
+---
+
+icon: i-lucide-box
+title: Built-in Tools
+to: /tools/built-in-tools
+---
+
+Enable nine ready-to-use tools covering math, document retrieval, URL extraction, and file generation.
+:::
+
+:::card
+---
+
+icon: i-lucide-code
+title: Custom Tools & Registry
+to: /tools/custom-tools
+---
+
+Build typed per-request tools with `ToolSpec`, Zod validation, `toolError()`, and streaming rules.
+:::
+
+:::card
+---
+
+icon: i-lucide-shield-check
+title: Confirmation Policy
+to: /tools/confirmation-policy
+---
+
+Ask users for approval before tools run using per-tool hooks, shared callbacks, and CLI or web/SSE prompts.
+:::
+
+:::card
+---
+
+icon: i-lucide-layers
+title: Tool Middlewares
+to: /tools/tool-middlewares
+---
+
+Follow the built-in middleware order, write reusable `ToolSpec` wrappers, and compose low-level tool helpers.
+:::
+
+:::card
+---
+
+icon: i-lucide-plug
+title: MCP Tools
+to: /tools/mcp-tools
+---
+
+Connect Streamable HTTP or local stdio MCP servers with auth, namespacing, and shared policies.
+:::
+
+:::card
+---
+
+icon: i-lucide-repeat
+title: Low-Level Tool Loop
+to: /tools/tool-loop
+---
+
+Run the streaming or non-streaming tool loop directly in your own AI client without `createAgent()`.
+:::
+
+:::card
+---
+
+icon: i-lucide-chef-hat
+title: Tool Recipes & Standalone Client
+to: /tools/tool-recipes
+---
+
+Follow complete multi-file examples covering custom tools, confirmation prompts, and a standalone `executeToolLoop()` client.
+:::
 ::

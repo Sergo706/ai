@@ -18,7 +18,39 @@ export default defineNuxtConfig({
   },
   $production: {
     studio: false,
+    routeRules: {
+          "/": { prerender: true, cache: { maxAge: 60 * 60 * 24 * 30 } },
+    },
+    nitro: {
+      prerender: {
+        autoSubfolderIndex: false,
+        crawlLinks: true,
+        routes: ["/", "/sitemap.xml"],
+      },
+      preset: "cloudflare-pages",
+      cloudflare: {
+        deployConfig: true,
+        nodeCompat: true,
+        wrangler: {
+          name: "ai",
+          d1_databases: [
+            {
+              binding: "DB",
+              database_name: "ai",
+              database_id: "9c6e953e-a90d-45ac-825d-493b07fb2f3e",
+            },
+          ],
+        },
+      },
+    },
   },
+  $development: {
+    routeRules: {},
+    experimental: {
+      viewTransition: false,
+    },
+  },
+  
   site: {
     url: "https://ai.riavzon.com",
     name: "Riavzon AI",
@@ -38,11 +70,6 @@ export default defineNuxtConfig({
       { name: "Newsreader", display: "swap", preload: true },
     ],
   },
-  routeRules: isDev
-    ? {}
-    : {
-        "/": { prerender: true, cache: { maxAge: 60 * 60 * 24 * 30 } },
-      },
 
   sitemap: {
     exclude: ["/sitemap.xml"],
@@ -282,28 +309,7 @@ export default defineNuxtConfig({
       ],
     },
   },
-  nitro: {
-    prerender: {
-      autoSubfolderIndex: false,
-      crawlLinks: true,
-      routes: ["/", "/sitemap.xml"],
-    },
-    preset: "cloudflare-pages",
-    cloudflare: {
-      deployConfig: true,
-      nodeCompat: true,
-      wrangler: {
-        name: "ai",
-        d1_databases: [
-          {
-            binding: "DB",
-            database_name: "ai",
-            database_id: "9c6e953e-a90d-45ac-825d-493b07fb2f3e",
-          },
-        ],
-      },
-    },
-  },
+
   experimental: {
     viewTransition: true,
   },

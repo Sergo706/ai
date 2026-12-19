@@ -1,16 +1,18 @@
 ---
 title: RAG & Vector Search
-description: Embed, chunk, ingest, deduplicate, and search knowledge documents across PostgreSQL (pgvector) and SQLite (sqlite-vec) using @riavzon/ai.
+description: Chunk, embed, ingest, and search knowledge documents across PostgreSQL (pgvector) and SQLite (sqlite-vec) using @riavzon/ai.
 navigation:
   icon: i-lucide-search
 seo:
   title: RAG & Vector Search — Riavzon AI
-  description: Learn how @riavzon/ai handles retrieval and text-matching embeddings, token-aware chunking, deduplicated document ingestion, semantic search, and adaptive chunk filtering.
+  description: Configure embeddings, token-aware chunking, deduplicated ingestion, and semantic vector search in @riavzon/ai.
 ---
 
-`@riavzon/ai` ships a complete Retrieval-Augmented Generation (RAG) stack that works identically against PostgreSQL (`pgvector`) and SQLite (`sqlite-vec`). Every stage — from raw Markdown ingestion to hybrid retrieval and adaptive deduplication — is exported as a standalone building block so you can plug it into `createAgent()` via `search_db`, `list_documents`, and `get_document` or call it directly inside your own AI pipelines.
+`@riavzon/ai` ships a complete Retrieval-Augmented Generation (RAG) stack that works identically against PostgreSQL (`pgvector`) and SQLite (`sqlite-vec`). Every stage — from raw Markdown ingestion to hybrid retrieval and adaptive deduplication — is exported as a standalone building block so you can plug it into [`createAgent()`](/agents) via `search_db`, `list_documents`, and `get_document` or call it directly inside your own AI pipelines.
 
 ## RAG data flow
+
+The diagram below shows how documents move from raw text to indexed vectors and search results:
 
 ```text [Pipeline Overview]
 Raw Markdown / Files
@@ -30,7 +32,7 @@ Raw Markdown / Files
 
 ## Two-model embedding support
 
-Many embedding families (such as Jina v5, Nomic, BGE, Cohere, and Voyage) ship separate models for document search and text matching. Configure both in `configuration()`. For asymmetric retrieval models that expect task prefixes, set optional `queryPrefix` and `documentPrefix` on `embeddingConfig` so `prepareScrape()` and `searchDbDocs()` apply them automatically:
+Many embedding families (such as Jina v5, Nomic, and Voyage) ship separate models for document search and text matching. Configure both in [`configuration()`](/configuration). For asymmetric retrieval models that expect task prefixes, set optional `queryPrefix` and `documentPrefix` on `embeddingConfig` so [`prepareScrape()`](/rag/chunking-and-embeddings) and [`searchDbDocs()`](/rag/ingestion-and-search) apply them automatically:
 
 ```ts [src/ai-config.ts]
 import OpenAI from "openai";
@@ -50,12 +52,12 @@ await configuration({
 });
 ```
 
-Both `generateEmbedding()` and `generateMatchingEmbedding()` check that the returned vector matches `embeddingConfig.dimensions` and throw on a mismatch.
+Both [`generateEmbedding()`](/rag/chunking-and-embeddings) and [`generateMatchingEmbedding()`](/rag/chunking-and-embeddings) check that the returned vector matches `embeddingConfig.dimensions` and throw on a mismatch.
 
 ::caution
 Do not mix `retrievalModel` and `matchingModel` vectors. They serve different tasks, not the document and query sides of the same search:
 
-- Use `generateEmbedding()` (`retrievalModel`) for document chunks **and** document search queries (`fetchRelevantChunks()`, `filterAdaptiveChunks()`).
+- Use `generateEmbedding()` (`retrievalModel`) for document chunks **and** document search queries ([`fetchRelevantChunks()`](/rag/ingestion-and-search), [`filterAdaptiveChunks()`](/rag/adaptive-filtering)).
 - Use `generateMatchingEmbedding()` (`matchingModel`) only for chat semantic caching, saved user messages, and chunk deduplication.
 
 If you configure two different models, comparing their vectors will not throw — even at the same `dimensions`. It will silently return meaningless similarity scores.
@@ -91,7 +93,7 @@ export const docsAgent = await createAgent({
 });
 ```
 
-Both `list_documents` and `get_document` automatically scope reads to `ctx.userId`. Override `search_db` with `make: (ctx) => searchDb(ctx.userId)` and `cache: { ttl: 3600, scoped: true }` whenever you want strict per-user tenant isolation.
+Both `list_documents` and `get_document` automatically scope reads to `ctx.userId`. Override `search_db` with `make: (ctx) =>` [`searchDb(ctx.userId)`](/tools/built-in-tools/search-db) and `cache: { ttl: 3600, scoped: true }` whenever you want strict per-user tenant isolation.
 
 ## Explore the RAG modules
 

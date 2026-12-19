@@ -5,23 +5,25 @@ navigation:
   icon: i-lucide-activity
 seo:
   title: Durable Run System & Leases — Riavzon AI
-  description: "Architecture guide for @riavzon/ai Run System: detached execution, lease heartbeats, cross-replica SSE reattachment, checkpoints, and automatic recovery."
+  description: "Architecture guide for the @riavzon/ai Run System: detached execution, lease heartbeats, SSE reattachment, and crash recovery."
 ---
 
 Browser tabs reload, mobile connections drop, and container orchestrators restart pods mid-generation. `@riavzon/ai` includes a production-ready **Run System** that decouples AI execution from individual HTTP connections:
 
-- **Detached execution**: Chat turns (`createAgent({ conversation: { persist: true }, runs: { kind: "chat", registry: true } })`) and long workflows (`runWorkflow()`) continue executing even if the user closes the tab.
-- **Cross-replica replay & reattach**: Every emitted SSE frame carries a monotonic stream ID cursor (`id: <ms>-<seq>`) mirrored into Redis Streams so reconnecting clients resume from the exact token they last received — even when routed to a different server replica.
+- **Detached execution**: Chat turns ([`createAgent({ conversation: { persist: true }, runs: { kind: "chat", registry: true } })`](/agents)) and long workflows ([`runWorkflow()`](/runs/checkpoints-and-workflows)) continue executing even if the user closes the tab.
+- **Cross-replica replay & reattach**: Every emitted SSE frame carries a strictly increasing stream ID cursor (`id: <ms>-<seq>`) mirrored into Redis Streams so reconnecting clients resume from the exact token they last received — even when routed to a different server replica.
 - **Lease-based ownership**: A database lease (`runs` table) with periodic heartbeats guarantees at most one process executes a run at a time.
-- **Automatic crash recovery**: If a worker process dies, a periodic sweeper marks stale leases interrupted and hands resumable runs to registered resumers (`registerRunResumer()`).
+- **Automatic crash recovery**: If a worker process dies, a periodic sweeper marks stale leases interrupted and hands resumable runs to registered resumers ([`registerRunResumer()`](/runs/leases-and-recovery)).
 
 ## Architecture overview
+
+The diagram below traces how runs stay owned, streamable, and recoverable across replicas:
 
 ```text [Multi-Replica Run Flow]
 HTTP Request ──► Replica A
                    ├─ Creates row in `runs` (status="running", owner=INSTANCE_ID)
                    ├─ Heartbeats `runs.claimed_at` every 15s (lease TTL = 60s)
-                   ├─ Publishes frames to local RunRegistry + Redis Stream (`run:<runId>:events`)
+                   ├─ Publishes frames to local run registry + Redis Stream
                    └─ Writes checkpoints to `runs.checkpoint` between workflow stages
 
 Client Reconnects ──► Replica B (with Last-Event-ID)
@@ -36,7 +38,7 @@ Worker Crash ──► Replica B Recovery Sweep
 
 ## Boot the Run System (`startRuns`)
 
-Register your custom workflow resumers first, then call `startRuns()` **once per process** after `configuration()` completes. (Chat runs are intentionally never auto-resumed — see [Leases, Recovery & Retries](/runs/leases-and-recovery).)
+Register your custom workflow resumers first, then call [`startRuns()`](/api-reference#startruns) **once per process** after [`configuration()`](/configuration) completes. (Chat runs are intentionally never auto-resumed — see [Leases, Recovery & Retries](/runs/leases-and-recovery).)
 
 ```ts [src/boot.ts]
 import OpenAI from "openai";
@@ -88,15 +90,15 @@ Calling `startRuns()` before `configuration()` throws because database access is
 
 ## Run statuses & kinds
 
-| Status        | Meaning                                                                             | Eligible for automatic recovery?                      | Eligible for `retryRun()`?      |
+| Status        | Meaning                                                                             | Eligible for automatic recovery?                      | Eligible for [`retryRun()`](/runs/leases-and-recovery)? |
 | ------------- | ----------------------------------------------------------------------------------- | ----------------------------------------------------- | ------------------------------- |
 | `running`     | Actively claimed by a live process (or awaiting stale-lease detection after crash). | Yes, once `claimed_at` expires past `leaseTtlMs`.     | No (returns `already_running`). |
 | `interrupted` | Worker stopped or transient error occurred while a checkpoint existed.              | Yes, while attempts remain below `maxResumeAttempts`. | Yes.                            |
 | `finished`    | Completed normally.                                                                 | No.                                                   | No.                             |
-| `aborted`     | Cancelled by user (`requestAbort()` / `AbortSignal`).                               | No.                                                   | Yes (explicit user retry).      |
+| `aborted`     | Cancelled by user ([`requestAbort()`](/runs/leases-and-recovery) / `AbortSignal`).  | No.                                                   | Yes (explicit user retry).      |
 | `failed`      | Ended with a non-transient error or exhausted attempts.                             | No.                                                   | Yes (explicit user retry).      |
 
-Run kinds (`RunKind`) default to `"chat"` (used by `createAgent()` detached turns) and `"workflow"` (used by `runWorkflow()` and custom multi-stage pipelines), and can be extended via `declare module "@riavzon/ai" { interface RunKindRegistry { ... } }`. Because multiple workflows often share `kind: "workflow"`, each distinguishes itself with `name` (stored at `runs.input.name`).
+Run kinds ([`RunKind`](/api-reference#runkind)) default to `"chat"` (used by `createAgent()` detached turns) and `"workflow"` (used by `runWorkflow()` and custom multi-stage pipelines), and can be extended via [`RunKindRegistry`](/api-reference#runkindregistry) (`declare module "@riavzon/ai" { interface RunKindRegistry { ... } }`). Because multiple workflows often share `kind: "workflow"`, each distinguishes itself with `name` (stored at `runs.input.name`).
 
 ## Explore the Run System
 
@@ -109,7 +111,7 @@ title: Leases, Recovery & Retries
 to: /runs/leases-and-recovery
 ---
 
-Manage SQL leases, cross-replica aborts (`requestAbort`), resumer registration (`registerRunResumer`), recovery sweeps, and user-initiated `retryRun()`.
+Manage SQL leases, cross-replica aborts, automatic recovery sweeps, and manual `retryRun()`.
 :::
 
 :::card
@@ -120,7 +122,7 @@ title: Event Store & Reattachment
 to: /runs/event-store-and-reattach
 ---
 
-Use Redis Streams (`appendEvent`, `tailRun`, `streamFromStore`) and the in-process run registry (`registerRun`, `streamFromRun`, `workflowStreamWithRegistry`) for seamless SSE reconnection.
+Combine Redis Streams and the in-process run registry for cursor-based SSE replay and reconnection.
 :::
 
 :::card
@@ -142,6 +144,6 @@ title: Registering a Workflow Runner
 to: /runs/registering-a-workflow-runner
 ---
 
-Full production walkthrough wiring `boot` → `registerRunResumer()` → shared `runWorkflow()` runner → launch, reattach, abort, and retry HTTP endpoints.
+Full walkthrough wiring startup, resumer registration, a shared `runWorkflow()` runner, and HTTP endpoints.
 :::
 ::

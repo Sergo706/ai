@@ -704,9 +704,8 @@ export interface Agent<TMeta = unknown> {
   /** Closes MCP connections. The agent is unusable afterwards. */
   close(): Promise<void>;
   /**
-   * Live MCP toolset when `tools.mcp` is configured, exposing `resources`,
-   * `resourceTemplates`, `prompts`, `readResource()`, `getPrompt()`, and
-   * `refresh()`. `undefined` when no MCP servers were configured.
+   * Live {@link McpToolset} when `tools.mcp` is configured, or `undefined` when
+   * no MCP servers are configured.
    */
   readonly mcp?: McpToolset;
   /** The resolved config, for a host that assembles its own loop with it. */

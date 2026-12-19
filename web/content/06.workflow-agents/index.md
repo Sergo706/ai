@@ -5,20 +5,20 @@ navigation:
   icon: i-lucide-git-branch
 seo:
   title: Workflow Agents & Agentic Loops — Riavzon AI
-  description: Orchestrate multi-stage AI workflows across local knowledge, discovery, execution, evaluation, critique, and synthesis with AgenticWorkflowLoop in @riavzon/ai.
+  description: Orchestrate six-stage AI research workflows from local knowledge and discovery through evaluation and synthesis with AgenticWorkflowLoop.
 ---
 
-Standard single-prompt tool loops are great for interactive chat, but deep research, competitive analysis, or multi-source audits require explicit stages, deduplicated intent tracking, hard termination guarantees, and durable mid-run checkpoints. `AgenticWorkflowLoop` is a typed, budget-enforced state machine built specifically for those workflows.
+Standard single-prompt tool loops work well for interactive chat, while deep research and multi-source audits need explicit stages, hard termination budgets, and durable mid-run checkpoints. [`AgenticWorkflowLoop`](/api-reference#agenticworkflowloop) is a typed, budget-enforced state machine built for those workflows.
 
 ## Choose the right pattern
 
-`runWorkflow()` and `AgenticWorkflowLoop` serve different roles. `runWorkflow()` adds durability—leases, heartbeats, checkpoints, and crash recovery—around any async function. `AgenticWorkflowLoop` is an optional discovery-and-evaluation engine you run inside `runWorkflow()` when a task cannot follow a fixed script.
+[`runWorkflow()`](/runs/checkpoints-and-workflows) and `AgenticWorkflowLoop` serve different roles. `runWorkflow()` adds durability — leases, heartbeats, checkpoints, and crash recovery — around any async function. `AgenticWorkflowLoop` is an optional discovery-and-evaluation engine you run inside `runWorkflow()` when a task cannot follow a fixed script.
 
 | Pattern                                      | Use it when                                                                                                  | Examples                                                          |
 | -------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
-| `createAgent()`                              | You want an interactive chat turn or bounded tool-calling loop.                                              | Support chat, Q&A over docs, single-turn reports                  |
-| `runWorkflow()` alone                        | The steps are known up front and every item must run in order.                                               | Fixed-list price monitors, scheduled site audits, batch jobs      |
-| `AgenticWorkflowLoop` inside `runWorkflow()` | The job must search, judge evidence sufficiency, generate follow-up queries, and stop once it knows enough.  | Deep research, market-wide price discovery, competitive analysis  |
+| [`createAgent()`](/agents)                   | You want an interactive chat turn or bounded tool-calling loop.                                              | Support chat, Q&A over docs, single-turn reports                  |
+| [`runWorkflow()`](/runs/checkpoints-and-workflows) alone | The steps are known up front and every item must run in order.                                   | Fixed-list price monitors, scheduled site audits, batch jobs      |
+| [`AgenticWorkflowLoop`](/api-reference#agenticworkflowloop) inside `runWorkflow()` | The job must search, judge evidence sufficiency, generate follow-up queries, and stop once it knows enough. | Deep research, market-wide price discovery, competitive analysis |
 
 Skip `AgenticWorkflowLoop` for deterministic pipelines. Running a plain checkpointed loop inside [`runWorkflow()`](/runs/checkpoints-and-workflows) avoids extra evaluator LLM calls and keeps execution predictable.
 
@@ -35,7 +35,7 @@ Every `AgenticWorkflowLoop` run progresses through six deterministic steps, stop
 6. final      ─► Skipped automatically when context, localItems, and externalArtifacts are all empty (leaving report undefined)
 ```
 
-Each stage records progress into `WorkflowState`, emits structured `WorkflowProgressEvent` updates via `onProgress`, and snapshots resumable `WorkflowCheckpoint` payloads via `onCheckpoint`.
+Each stage records progress into [`WorkflowState`](/workflow-agents/checkpoints-and-resume), emits structured [`WorkflowProgressEvent`](/api-reference#workflowprogressevent) updates via `onProgress`, and snapshots resumable [`WorkflowCheckpoint`](/api-reference#workflowcheckpoint) payloads via `onCheckpoint`.
 
 ::warning
 `AgenticWorkflowLoop` is a fully autonomous, non-interactive state machine. Once `loop.run()` starts, it executes all configured stages to completion until `evaluator` marks evidence sufficient, a budget reaches its limit, no new sources remain, or `signal` aborts. There is no built-in pause, approval gate, or interactive user-input step between stages. If your workflow requires human approval before continuing or performing side effects, split it into separate runs gated by your application layer (and optionally persist intermediate outputs in your own database or run checkpoint).
@@ -43,7 +43,7 @@ Each stage records progress into `WorkflowState`, emits structured `WorkflowProg
 
 ## Build a research workflow
 
-Combine `fetchRelevantChunks()`, `extractManyWithSummarize()`, and stateless `createAgent()` instances inside `new AgenticWorkflowLoop(config)`. Only external web search remains bring-your-own because search vendors vary by project.
+Combine [`fetchRelevantChunks()`](/rag/ingestion-and-search), [`extractManyWithSummarize()`](/tools/built-in-tools/extractor#extract-and-summarize-urls-directly), and stateless `createAgent()` instances inside `new AgenticWorkflowLoop(config)`. Only external web search remains bring-your-own because search vendors vary by project.
 
 ::code-collapse{name="src/research-workflow.ts"}
 
@@ -199,7 +199,7 @@ export async function runResearch(query: string, signal?: AbortSignal) {
 
 ## Run result (`WorkflowRunResult`)
 
-`loop.run()` always resolves to a structured `WorkflowRunResult<TLocalItem, TExternalArtifact, TReport>` — including when aborted (`stopReason: "aborted"`). Internally, the loop and adapters abort via `context.signal?.throwIfAborted()` or `WorkflowAbortedError`, which `loop.run()` catches to mark state aborted and return cleanly with all evidence collected so far:
+`loop.run()` always resolves to a structured [`WorkflowRunResult<TLocalItem, TExternalArtifact, TReport>`](/api-reference#workflowrunresult) — including when aborted (`stopReason: "aborted"`). Internally, the loop and adapters abort via `context.signal?.throwIfAborted()` or [`WorkflowAbortedError`](/workflow-agents/checkpoints-and-resume), which `loop.run()` catches to mark state aborted and return cleanly with all evidence collected so far:
 
 | Field               | Type                                                                  | Description                                                      |
 | ------------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------- |
@@ -218,7 +218,7 @@ export async function runResearch(query: string, signal?: AbortSignal) {
 
 ## Stream workflow progress over SSE
 
-Connect `onProgress` directly to `runProgressFrames()` inside `workflowStream()` (or `workflowStreamWithRegistry()` for resumable runs) so frontend clients see every stage and target live:
+Connect `onProgress` directly to [`runProgressFrames()`](/sse) inside [`workflowStream()`](/sse) (or [`workflowStreamWithRegistry()`](/runs/event-store-and-reattach) for resumable runs) so frontend clients see every stage and target live:
 
 ```ts [src/stream-workflow.ts]
 import {
@@ -282,6 +282,6 @@ title: Complete Research Workflow
 to: /workflow-agents/complete-research-workflow
 ---
 
-A complete runnable `AgenticWorkflowLoop` wiring local vector search, live extraction, adaptive filtering, LLM schema validation, critic review, and SSE streaming.
+A complete runnable `AgenticWorkflowLoop` combining retrieval, adaptive web extraction, critic review, and SSE streaming.
 :::
 ::

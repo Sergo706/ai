@@ -1,14 +1,14 @@
 ---
 title: Configuration
-description: Initialize @riavzon/ai once at startup with configuration(), wire databases, Redis, OpenAI clients, loggers, extractor settings, and run-lease defaults.
+description: Initialize @riavzon/ai once at startup with configuration() to wire databases, Redis, AI clients, logging, and subsystem defaults.
 navigation:
   icon: i-lucide-settings
 seo:
   title: Runtime Configuration & Setup — Riavzon AI
-  description: Complete reference for configuration(), ConfigurationInput, Configuration, getConfiguration(), and consoleLogger() in @riavzon/ai.
+  description: Configure databases, Redis, AI clients, extractor defaults, and the Run System with configuration() in @riavzon/ai.
 ---
 
-Call `await configuration(input)` once during server boot before creating agents, querying models, using cache helpers, or starting the Run System. Calling `configuration()` validates every option with Zod, initializes storage and Kysely connections, runs SQL migrations, and caches the resolved `Configuration` for the lifetime of the process.
+Call `await` [`configuration(input)`](/api-reference#configuration) once during server boot before creating agents, querying models, using cache helpers, or starting the Run System. Calling `configuration()` validates every option with Zod, initializes storage and Kysely connections, runs SQL migrations, and caches the resolved [`Configuration`](/api-reference#configuration-1) for the lifetime of the process.
 
 ## Minimal vs. full configuration
 
@@ -96,6 +96,8 @@ await configuration({
 
 ## `ConfigurationInput` reference
 
+Pass a [`ConfigurationInput`](/api-reference#configurationinput) object to `configuration()`:
+
 ### Core options
 
 ::field-group
@@ -110,11 +112,11 @@ Any `openai`-compatible SDK client (`chat.completions.create`) used for chat com
 :::field{name="embeddingConfig" type="object" required}
 
 - `dimensions: number` - Vector width; verified on every embedding call and used by the initial migration.
-- `retrievalModel: string` - Model for `generateEmbedding()`, used for document chunks and RAG search queries.
-- `matchingModel: string` - Model for `generateMatchingEmbedding()`, used for semantic caching, saved user messages, and chunk deduplication.
+- `retrievalModel: string` - Model for [`generateEmbedding()`](/rag/chunking-and-embeddings), used for document chunks and RAG search queries.
+- `matchingModel: string` - Model for [`generateMatchingEmbedding()`](/rag/chunking-and-embeddings), used for semantic caching, saved user messages, and chunk deduplication.
 - `client?: OpenAI` - Optional separate OpenAI-compatible client for embeddings. Falls back to your main OpenAI client when omitted.
-- `queryPrefix?: string` - Optional prefix prepended verbatim to search queries in `generateEmbedding(text, "query")` and `searchDbDocs()` (for example, `"Query: "` for Jina v5 or `"search_query: "` for Nomic Embed). Include any trailing space or newline; empty and whitespace-only values are ignored.
-- `documentPrefix?: string` - Optional prefix prepended verbatim to document chunks in `generateEmbedding(text, "document")` and `prepareScrape()` (for example, `"Document: "` or `"search_document: "`). Stored `chunkText` and `fullContent` remain unprefixed, and `generateMatchingEmbedding()` ignores both prefixes.
+- `queryPrefix?: string` - Optional prefix prepended verbatim to search queries in `generateEmbedding(text, "query")` and [`searchDbDocs()`](/rag/ingestion-and-search) (for example, `"Query: "` for Jina v5 or `"search_query: "` for Nomic Embed). Include any trailing space or newline; empty and whitespace-only values are ignored.
+- `documentPrefix?: string` - Optional prefix prepended verbatim to document chunks in `generateEmbedding(text, "document")` and [`prepareScrape()`](/rag/chunking-and-embeddings) (for example, `"Document: "` or `"search_document: "`). Stored `chunkText` and `fullContent` remain unprefixed, and `generateMatchingEmbedding()` ignores both prefixes.
 :::
 
 :::field{name="redis" type="Redis | 'memory'" default="'memory'"}
@@ -122,7 +124,7 @@ Pass an `ioredis` client to share cached values, generated files, and run stream
 :::
 
 :::field{name="logger" type="Logger" default="consoleLogger()"}
-Any logger implementing `{ debug, info, warn, error, child }` — a `pino` instance works directly. Use `consoleLogger({ service: "api" })` for structured console bindings.
+Any logger matching [`Logger`](/api-reference#logger) — a `pino` instance works directly. Use [`consoleLogger({ service: "api" })`](/api-reference#consolelogger) for structured console bindings.
 :::
 ::
 
@@ -140,19 +142,19 @@ Set global defaults for the built-in `extractor` tool and standalone URL extract
 | `mediaTranscript` | `"auto" \| "prefer"` | `undefined` | Default media transcription mode. When omitted, direct audio/video URLs (`.mp3`, `.mp4`, `.wav`, `.m3u8`) and Loom links use `"prefer"`, while standard web pages use `"auto"`. |
 | `youtubeTranscript` | `"auto" \| "web" \| "apify" \| "yt-dlp" \| "no-auto"` | `"auto"` | Default YouTube transcript resolution strategy. |
 | `transcriptTimestamps` | `boolean` | `false` | Includes timestamps in extracted media transcripts by default. |
-| `minContentCharacters` | `number` | `80` | Treats extracted bodies shorter than this threshold as empty and throws `ContentTooShortError`. |
+| `minContentCharacters` | `number` | `80` | Treats extracted bodies shorter than this threshold as empty and throws [`ContentTooShortError`](/api-reference#contenttooshorterror). |
 | `timeoutMs` | `number` | `120_000` | Per-URL HTTP and extraction timeout in milliseconds. |
 | `deadlineMs` | `number` | `0` | Hard wall-clock cap per URL including transcription (`0` disables the cap). |
 | `maxCharacters` | `number` | `Infinity` | Maximum character count returned downstream. |
 | `maxTextBytes` | `number` | `10_485_760` (10 MiB) | Maximum raw byte budget read for direct non-HTML text, Markdown, and JSON fetches. |
 | `remoteMediaMaxBytes` | `number` | `undefined` | Maximum remote media download size in bytes forwarded as `SUMMARIZE_REMOTE_MEDIA_MAX_BYTES` to `@steipete/summarize-core`. |
 | `transcription` | `object` | `undefined` | Optional cloud transcription credentials forwarded to `@steipete/summarize-core`: `openaiApiKey`, `groqApiKey`, `geminiApiKey`, `geminiModel`, `deepgramApiKey`, `assemblyaiApiKey`, `elevenlabsApiKey`, and `falApiKey`. |
-| `llmMinCharacters` | `number` | `4_000` | Minimum characters before `summarizeWithLlm()` calls the model (shorter bodies pass through untouched). |
+| `llmMinCharacters` | `number` | `4_000` | Minimum characters before [`summarizeWithLlm()`](/tools/built-in-tools/extractor#extract-and-summarize-urls-directly) calls the model (shorter bodies pass through untouched). |
 | `llmTemperature` | `number` | `0.2` | Sampling temperature for `summarizeWithLlm()` calls (`0`–`2`). |
 | `llmModel` | `string` | `undefined` | Default model ID for `summarizeWithLlm()` when `options.model` is omitted. |
 | `llmLength` | `"short" \| "medium" \| "long" \| "xl" \| "xxl"` | `"medium"` | Default summary length preset for `summarizeWithLlm()`. |
 
-Pass local media binaries or cloud transcription keys when you extract direct audio, video, or Loom URLs. The same `whisperCpp*` settings let agent attachments and MCP audio blocks transcribe local uploads; when any of the three whisper paths is missing, those callers skip audio with a warning instead of throwing.
+Install `yt-dlp`, `ffmpeg`, and `ffprobe` alongside local `whisper.cpp` or cloud transcription keys when you extract direct audio, video, or Loom URLs. The same `whisperCpp*` settings let agent attachments and MCP audio blocks transcribe local uploads; when any of the three whisper paths is missing, those callers skip audio with a warning instead of throwing.
 
 ```ts [src/ai-config.ts]
 import OpenAI from "openai";
@@ -180,7 +182,7 @@ await configuration({
 ```
 
 ::note
-The `llm*` fields (`llmMinCharacters`, `llmTemperature`, `llmModel`, `llmLength`) apply only to the standalone `summarizeWithLlm()` and `withLlmSummary()` helpers. The built-in `extractor()` tool does not run LLM summarization. See [Extract and summarize URLs directly](/tools/built-in-tools#extract-and-summarize-urls-directly).
+The `llm*` fields (`llmMinCharacters`, `llmTemperature`, `llmModel`, `llmLength`) apply only to the standalone `summarizeWithLlm()` and [`withLlmSummary()`](/tools/built-in-tools/extractor#extract-and-summarize-urls-directly) helpers. The built-in [`extractor()`](/tools/built-in-tools/extractor) tool does not run LLM summarization. See [Extract and summarize URLs directly](/tools/built-in-tools/extractor#extract-and-summarize-urls-directly).
 ::
 
 ::tip
@@ -193,7 +195,7 @@ Defaults for leases, in-memory retention, Redis Streams, and crash recovery. Eve
 
 ## Read active config (`getConfiguration`)
 
-Access the validated, defaulted `Configuration` object anywhere after startup:
+Call [`getConfiguration()`](/api-reference#getconfiguration) anywhere after startup to access the validated, defaulted `Configuration` object:
 
 ```ts [src/inspect-config.ts]
 import { getConfiguration } from "@riavzon/ai";
@@ -213,7 +215,7 @@ title: Environment Variables
 to: /configuration/environment-variables
 ---
 
-Complete table of all 16 runtime environment overrides for runs, leases, streams, extractor caching, generated files, and document caps.
+Reference table for runtime environment overrides covering the run system, extractor, document/file caps, and standalone Whisper CLI.
 :::
 
 :::card
@@ -224,6 +226,6 @@ title: Cache & AI Clients
 to: /configuration/cache-and-clients
 ---
 
-Reuse the configured OpenAI clients (`aiClients()`) and shared cache helpers (`cacheGet`, `cacheSet`, `cacheGetMany`, `cacheSetMany`) in your own code.
+Reuse the configured OpenAI clients (`aiClients()`) and the shared cache helpers in your own code.
 :::
 ::

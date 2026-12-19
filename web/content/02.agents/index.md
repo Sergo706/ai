@@ -1,6 +1,6 @@
 ---
 title: Agents
-description: Build reusable, strongly typed AI agents with createAgent() that combine models, tools, MCP servers, conversations, compaction, caching, and durable runs.
+description: Build reusable, strongly typed AI agents with createAgent() backed by tools, MCP, conversations, and optional durable runs.
 navigation:
   icon: i-lucide-bot
 seo:
@@ -8,7 +8,7 @@ seo:
   description: Create reusable AI agents with createAgent(), configure ModelOptions, stream turns with agent.chat(), buffer turns with agent.complete(), and close MCP cleanly.
 ---
 
-`createAgent()` is the primary high-level abstraction in `@riavzon/ai`. You define an agent once at startup — its model settings, system instructions, built-in and custom tools, MCP servers, conversation persistence, compaction, semantic cache, and optional run-system integration — and execute turns against it across requests.
+[`createAgent()`](/api-reference#createagent) is the primary high-level abstraction in `@riavzon/ai`. Define an agent once at startup with an [`AgentConfig`](/api-reference#agentconfig) — covering its model, tools, memory, and optional run-system settings — and reuse it across requests.
 
 Static setup happens inside `createAgent()`: built-in tool specs resolve, MCP servers connect, duplicate tool names fail fast, and inconsistent configuration (such as enabling `runs` or `compaction` without `conversation: { persist: true }`) throws immediately at construction rather than on the first user request.
 
@@ -66,28 +66,28 @@ export async function createSupportAgent() {
 Configure only the subsystems your agent needs. Omitting `conversation` creates a stateless agent that accepts caller-supplied `history` on each turn.
 
 ::field-group
-:::field{name="systemInstructions" type="string" required}
-System prompt prepended to every turn ahead of conversation history.
-:::
+  :::field{name="systemInstructions" type="string" required}
+  System prompt prepended to every turn ahead of conversation history.
+  :::
 
-:::field{name="meta" type="TMeta"}
-Default host-defined metadata merged with per-turn `input.meta` before calling each tool's `make(ctx)` factory.
-:::
+  :::field{name="meta" type="TMeta"}
+  Default host-defined metadata merged with per-turn `input.meta` before calling each tool's `make(ctx)` factory.
+  :::
 
-:::field{name="trace" type="readonly TraceExtension<Record<string, unknown>>[]"}
-Custom trace extensions that observe every `AgentEvent` and merge extra fields into `ChatTurnResult.trace`. Keep extensions passed to a shared `createAgent()` stateless, because the runtime reuses the same instances across concurrent turns (see [Trace Collection & Abort Control](/sse/trace-and-abort)).
-:::
+  :::field{name="trace" type="readonly TraceExtension<Record<string, unknown>>[]"}
+  Custom [`TraceExtension`](/api-reference#traceextension) hooks that observe every [`AgentEvent`](/api-reference#agentevent) and merge extra fields into the `trace` field on [`ChatTurnResult`](/api-reference#chatturnresult). Keep extensions passed to a shared `createAgent()` stateless, because the runtime reuses the same instances across concurrent turns (see [Trace Collection & Abort Control](/sse/trace-and-abort)).
+  :::
 ::
 
 ### `model` (`ModelOptions`, required)
 
-Provider model, answer and tool-round sampling, reasoning effort, request body overrides, and SDK transport options.
+Provider model, sampling, reasoning effort, and request options (see [`ModelOptions`](/api-reference#modeloptions)).
 
 ::collapsible{name="ModelOptions properties"}
-:::field-group
-::::field{name="model" type="string" required}
-Provider model ID, for example `"gpt-4o-mini"`.
-::::
+  :::field-group
+    ::::field{name="model" type="string" required}
+    Provider model ID, for example `"gpt-4o-mini"`.
+    ::::
 
     ::::field{name="temperature" type="number"}
     Sampling temperature for the final answer call. Default: `0.4`.
@@ -102,10 +102,9 @@ Provider model ID, for example `"gpt-4o-mini"`.
     ::::
 
     ::::field{name="request" type="ModelRequestOptions"}
-    Agent-wide OpenAI SDK transport options (`timeout`, `maxRetries`, `headers`, etc.) bound once at construction. Cannot be overridden per turn via `input.model`.
+    Agent-wide OpenAI SDK transport options (such as `timeout`, `maxRetries`, and `headers`) bound once at construction. Cannot be overridden per turn via `input.model`.
     ::::
-
-:::
+  :::
 ::
 
 #### `model.tools`
@@ -113,10 +112,10 @@ Provider model ID, for example `"gpt-4o-mini"`.
 Separate sampling and execution budgets during tool-decision rounds, independent from the final answer call.
 
 ::collapsible{name="model.tools properties"}
-:::field-group
-::::field{name="temperature" type="number"}
-Sampling temperature for tool-decision rounds. Default: `0.1`.
-::::
+  :::field-group
+    ::::field{name="temperature" type="number"}
+    Sampling temperature for tool-decision rounds. Default: `0.1`.
+    ::::
 
     ::::field{name="maxTokens" type="number"}
     Token cap for tool-decision rounds. Default: `4096`.
@@ -129,19 +128,18 @@ Sampling temperature for tool-decision rounds. Default: `0.1`.
     ::::field{name="maxCalls" type="number"}
     Maximum attempted tool calls across all rounds (not per round). Default: `20`.
     ::::
-
-:::
+  :::
 ::
 
 #### `model.body` (`ModelBodyOptions`)
 
-Optional OpenAI chat completion body fields spread into every request made by the agent. Keys not listed below are forwarded untouched, so provider-specific fields such as `thinking` work without a type change.
+Optional OpenAI chat completion body fields ([`ModelBodyOptions`](/api-reference#modelbodyoptions)) spread into every request made by the agent. Keys not listed below are forwarded untouched, so provider-specific fields such as `thinking` work without a type change.
 
 ::collapsible{name="ModelBodyOptions properties"}
-:::field-group
-::::field{name="top_p" type="number | null"}
-Nucleus sampling cutoff.
-::::
+  :::field-group
+    ::::field{name="top_p" type="number | null"}
+    Nucleus sampling cutoff.
+    ::::
 
     ::::field{name="presence_penalty" type="number | null"}
     Penalty for tokens that already appear in the text so far.
@@ -174,77 +172,74 @@ Nucleus sampling cutoff.
     ::::field{name="service_tier" type="ChatCompletionCreateParamsBase['service_tier']"}
     Provider service tier preference.
     ::::
-
-:::
+  :::
 ::
 
 ### `tools` (`ToolOptions<TMeta>`)
 
-Built-in tools, custom per-request `ToolSpec<TMeta>[]` definitions, and remote MCP server connections exposed to the model.
+Built-in tools, custom per-request [`ToolSpec`](/api-reference#toolspec) definitions, and Streamable HTTP or local stdio MCP server connections exposed to the model ([`ToolOptions`](/api-reference#tooloptions)).
 
 ::collapsible{name="ToolOptions properties"}
-:::field-group
-::::field{name="common" type="CommonTools<TMeta>"}
-Built-in tool names (such as `"calculator"` or `"get_current_datetime"`) or per-tool override objects that tune `cache`, `maxCalls`, `concurrency`, `stream`, `requireConfirmation`, `onConfirm`, or `make`.
-::::
+  :::field-group
+    ::::field{name="common" type="CommonTools<TMeta>"}
+    Built-in tool names (such as `"calculator"` or `"get_current_datetime"`) or [`CommonToolEntry`](/api-reference#commontoolentry) override objects.
+    ::::
 
     ::::field{name="specs" type="readonly ToolSpec<TMeta>[]"}
-    Custom per-request tool definitions with their own JSON Schema, cache, call cap, concurrency, confirmation policy, and stream policy.
+    Custom per-request tool definitions with their own JSON Schema, factory, and execution policies.
     ::::
 
     ::::field{name="mcp" type="readonly McpServerConfig[]"}
-    Streamable HTTP or local stdio MCP server configurations whose tools are exposed under each server's namespace.
+    Streamable HTTP or local stdio [`McpServerConfig`](/api-reference#mcpserverconfig) server configurations whose tools are exposed under each server's namespace.
     ::::
 
     ::::field{name="onConfirm" type="ToolConfirmationFn<TMeta>"}
-    Shared confirmation callback `(toolName, args, ctx, execCtx) => boolean | Promise<boolean>` for tools that enable `requireConfirmation` without their own per-tool `spec.onConfirm`. You can override it per turn with `ChatInput.onConfirm`. See [Confirmation Policy](/tools/confirmation-policy).
+    Shared [`ToolConfirmationFn`](/api-reference#toolconfirmationfn) callback `(toolName, args, ctx, execCtx) => boolean | Promise<boolean>` for tools that enable `requireConfirmation` without their own per-tool `spec.onConfirm`. You can override it per turn via `onConfirm` on [`ChatInput`](/api-reference#chatinput). See [Confirmation Policy](/tools/confirmation-policy).
     ::::
-
-:::
+  :::
 ::
 
 ### `conversation` (`ConversationOptions`)
 
-Enables persisted threads in the `conversations` and `messages` tables. Omit to keep the agent stateless.
+Enables persisted threads in the `conversations` and `messages` tables ([`ConversationOptions`](/api-reference#conversationoptions)). Omit to keep the agent stateless.
 
 ::collapsible{name="ConversationOptions properties"}
-:::field-group
-::::field{name="persist" type="boolean"}
-Persist user and assistant messages automatically. Default: `true` when `conversation` is provided; omit `conversation` to keep the agent stateless.
-::::
-:::
+  :::field-group
+    ::::field{name="persist" type="boolean"}
+    Persist user and assistant messages automatically. Default: `true` when `conversation` is provided; omit `conversation` to keep the agent stateless.
+    ::::
+  :::
 ::
 
 ### `runs` (`RunOptions`)
 
-Routes every turn through the durable run system (`runs` table, lease heartbeats, and Redis event log). Requires `conversation: { persist: true }`.
+Routes every turn through the durable run system (`runs` table, lease heartbeats, and an event log backed by Redis Streams or in-memory storage). Requires `conversation: { persist: true }`.
 
 ::collapsible{name="RunOptions properties"}
-:::field-group
-::::field{name="kind" type="RunKind"}
-Run kind written to `runs.kind` for each turn. Default: `"chat"`.
-::::
+  :::field-group
+    ::::field{name="kind" type="RunKind"}
+    [`RunKind`](/api-reference#runkind) written to `runs.kind` for each turn. Default: `"chat"`.
+    ::::
 
     ::::field{name="name" type="string"}
     Optional agent name stored in `runs.input.name` to distinguish multiple agents sharing one `kind`.
     ::::
 
     ::::field{name="registry" type="boolean"}
-    Declared option in `RunOptions` for in-process replay. Currently, `createAgent()` always registers the run in the in-process registry whenever `runs` is configured.
+    Declared option in [`RunOptions`](/api-reference#runoptions) for in-process replay. Currently, `createAgent()` always registers the run in the in-process registry whenever `runs` is configured.
     ::::
-
-:::
+  :::
 ::
 
 ### `compaction` (`CompactionOptions`)
 
-Summarizes older messages into a rolling `compacted_summary` once estimated history tokens exceed `tokenThreshold`. Requires `conversation`.
+Summarizes older messages into a rolling `compacted_summary` once estimated history tokens exceed `tokenThreshold` ([`CompactionOptions`](/api-reference#compactionoptions)). Requires `conversation`.
 
 ::collapsible{name="CompactionOptions properties"}
-:::field-group
-::::field{name="temperature" type="number" required}
-Sampling temperature for the summarization call.
-::::
+  :::field-group
+    ::::field{name="temperature" type="number" required}
+    Sampling temperature for the summarization call.
+    ::::
 
     ::::field{name="maxTokens" type="number" required}
     Token cap for the summarization call.
@@ -259,25 +254,24 @@ Sampling temperature for the summarization call.
     ::::
 
     ::::field{name="reserveTokens" type="number"}
-    Extra token headroom reserved for the system prompt, incoming message, tool results, and final answer.
+    Extra token headroom reserved for the prompt (system instructions and user message), tool results, and final answer.
     ::::
 
     ::::field{name="attempts" type="number"}
     Write attempts when persisting the updated summary watermark; a failed write never fails the turn. Default: `2`.
     ::::
-
-:::
+  :::
 ::
 
 ### `semanticCache` (`SemanticCacheOptions`)
 
-Checks recent stored exchanges by cosine similarity and reuses a near-identical reply before calling the model.
+Checks recent stored exchanges by cosine similarity and reuses a near-identical reply before calling the model ([`SemanticCacheOptions`](/api-reference#semanticcacheoptions)). Lookup is skipped when conversation persistence is off or the turn includes file attachments.
 
 ::collapsible{name="SemanticCacheOptions properties"}
-:::field-group
-::::field{name="similarity" type="number"}
-Minimum cosine similarity required for a cached reply hit. Default: `0.9`.
-::::
+  :::field-group
+    ::::field{name="similarity" type="number"}
+    Minimum cosine similarity required for a cached reply hit. Default: `0.9`.
+    ::::
 
     ::::field{name="windowHours" type="number"}
     Lookback window in hours when searching earlier exchanges. Default: `24`.
@@ -290,26 +284,25 @@ Minimum cosine similarity required for a cached reply hit. Default: `0.9`.
     ::::field{name="skipEvaluator" type="(conversationId: number, message: string) => boolean"}
     Optional predicate; return `true` to bypass semantic cache lookup and call the model for the turn.
     ::::
-
-:::
+  :::
 ::
 
 ### `attachments` (`AttachmentOptions`)
 
-Per-parser configuration for files passed in `input.files`. Documents and text files become `<file>` text parts, images become real `image_url` parts, and audio becomes a `<video_transcript>` text part. Global limits apply to every parser unless that parser overrides them, and each parser is a discriminated union on `enabled`. See [File Attachments](/agents/attachments).
+Per-parser configuration ([`AttachmentOptions`](/api-reference#attachmentoptions)) for files passed in `input.files`. Documents and text files become `<file>` text parts, images become real `image_url` parts, and audio becomes a `<video_transcript>` text part. Global limits apply to every parser unless that parser overrides them, and each parser is a discriminated union on `enabled`. See [File Attachments](/agents/attachments).
 
 ::collapsible{name="AttachmentOptions properties"}
-:::field-group
-::::field{name="documents" type="DocumentAttachmentOptions"}
-Document and text parser config. Pass `{ enabled: false }` to skip document inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `mimeTypes`, `maxPdfPages`.
-::::
+  :::field-group
+    ::::field{name="documents" type="DocumentAttachmentOptions"}
+    [`DocumentAttachmentOptions`](/api-reference#documentattachmentoptions) config. Pass `{ enabled: false }` ([`DisabledAttachmentOptions`](/api-reference#disabledattachmentoptions)) to skip document inputs with a warning. See [`EnabledDocumentAttachmentOptions`](/api-reference#enableddocumentattachmentoptions) for enabled fields.
+    ::::
 
     ::::field{name="images" type="ImageAttachmentOptions"}
-    Image parser config. Pass `{ enabled: false }` to skip image inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `allowedMimes`, `fetchRemoteUrls`, `fetchTimeoutMs`, `imageDetail`, `concurrency`.
+    [`ImageAttachmentOptions`](/api-reference#imageattachmentoptions) config. Pass `{ enabled: false }` to skip image inputs with a warning. See [`EnabledImageAttachmentOptions`](/api-reference#enabledimageattachmentoptions) for enabled fields.
     ::::
 
     ::::field{name="audio" type="AudioAttachmentOptions"}
-    Audio parser config. Pass `{ enabled: false }` to skip audio inputs with a warning. Enabled options: `maxFiles`, `maxBytes`, `allowedMimes`, `fetchRemoteUrls`, `fetchTimeoutMs`, `concurrency`, `isLongAudioFile`. Audio is skipped when whisper.cpp is not configured; the turn never throws for it.
+    [`AudioAttachmentOptions`](/api-reference#audioattachmentoptions) config. Pass `{ enabled: false }` to skip audio inputs with a warning. See [`EnabledAudioAttachmentOptions`](/api-reference#enabledaudioattachmentoptions) for enabled fields. Audio is skipped when whisper.cpp is not configured; the turn never throws for it.
     ::::
 
     ::::field{name="maxFiles" type="number"}
@@ -329,97 +322,92 @@ Document and text parser config. Pass `{ enabled: false }` to skip document inpu
     ::::
 
     ::::field{name="imageDetail" type="'auto' | 'low' | 'high'"}
-    OpenAI image `detail` hint applied to every image part. Default: `"auto"`.
+    OpenAI [`ImageDetail`](/api-reference#imagedetail) hint applied to every image part. Default: `"auto"`.
     ::::
 
     ::::field{name="concurrency" type="number"}
     Batch width for images and audio. Each parser can override it.
     ::::
-
-:::
+  :::
 ::
 
 ### `embedding` (`EmbeddingOptions`)
 
-Reserved per-agent embedding override shape preserved on `agent.config`. Currently, agent turns use the global `embeddingConfig` supplied to `configuration()`.
+Reserved per-agent [`EmbeddingOptions`](/api-reference#embeddingoptions) override shape preserved on `agent.config`. Currently, agent turns use the global `embeddingConfig` supplied to [`configuration()`](/configuration).
 
 ::collapsible{name="EmbeddingOptions properties"}
-:::field-group
-::::field{name="retrievalModel" type="string"}
-Embedding model ID for document chunks and RAG search queries.
-::::
+  :::field-group
+    ::::field{name="retrievalModel" type="string"}
+    Embedding model ID for document chunks and RAG search queries.
+    ::::
 
     ::::field{name="matchingModel" type="string"}
-
-Embedding model ID for semantic caching, user messages, and chunk deduplication.
-::::
+    Embedding model ID for semantic caching, user messages, and chunk deduplication.
+    ::::
 
     ::::field{name="dimensions" type="number"}
     Vector dimension count.
     ::::
-
-:::
+  :::
 ::
 
 ## Run turns: `chat()` vs. `complete()`
 
-Every `Agent<TMeta>` exposes two execution methods plus `close()` and `readonly config`.
+Every [`Agent<TMeta>`](/api-reference#agent) exposes two execution methods, plus `mcp`, `close()`, and `readonly config`.
 
 ::tabs
-:::tabs-item{icon="i-lucide-radio" label="agent.chat() (Streaming)"}
-`agent.chat(input)` returns `{ frames, done }`:
-
-- **`frames`**: an `AsyncIterable<SseFrame>` yielding live events (`init`, `chunk`, `reasoning`, `tool_start`, `tool_end`, `error`, `done`).
-- **`done`**: a `Promise<ChatTurnResult>` that resolves when the turn finishes, aborts, or fails.
-
-```ts [src/stream-turn.ts]
-const stream = await agent.chat({
-  message: "Summarize our latest Q4 billing report.",
-  userId: "user_123",
-  conversationId: 7,
-  meta: { tenantId: "acme", plan: "enterprise" },
-  user: {
-    locale: "en-US",
-    timezone: "America/New_York",
-    currentDate: "2026-03-15",
-  },
-});
-
-for await (const event of stream.frames) {
-  if (event.type === "chunk") {
-    process.stdout.write(String(event.text));
+  :::tabs-item{icon="i-lucide-radio" label="agent.chat() (Streaming)"}
+  `agent.chat(input)` returns `{ frames, done }`:
+  
+  - **`frames`**: an `AsyncIterable` of [`SseFrame`](/api-reference#sseframe) events emitted as the turn runs.
+  - **`done`**: a `Promise<ChatTurnResult>` that resolves when the turn finishes, aborts, or fails.
+  
+  ```ts [src/stream-turn.ts]
+  const stream = await agent.chat({
+    message: "Summarize our latest Q4 billing report.",
+    userId: "user_123",
+    conversationId: 7,
+    meta: { tenantId: "acme", plan: "enterprise" },
+    user: {
+      locale: "en-US",
+      timezone: "America/New_York",
+      currentDate: "2026-03-15",
+    },
+  });
+  
+  for await (const event of stream.frames) {
+    if (event.type === "chunk") {
+      process.stdout.write(String(event.text));
+    }
   }
-}
-
-const result = await stream.done;
-console.log("\nTools used:", result.toolsUsed);
-```
-
+  
+  const result = await stream.done;
+  console.log("\nTools used:", result.toolsUsed);
+  ```
+  
     ::::warning
     When `runs` is **not** configured, the tool loop starts lazily when the first frame is pulled from `stream.frames`. If you never iterate `stream.frames`, `stream.done` will never resolve. Use `agent.complete()` whenever you only need the final result.
     ::::
+  :::
 
-:::
-
-:::tabs-item{icon="i-lucide-check-circle" label="agent.complete() (Buffered)"}
-`agent.complete(input)` drains the turn internally and resolves directly with `ChatTurnResult`:
-
-```ts [src/buffered-turn.ts]
-const result = await agent.complete({
-  message: "What is 15% of 2,400?",
-  userId: "user_123",
-  model: {
-    temperature: 0,
-  },
-});
-
-console.log(result.text);
-console.log(result.conversationId);
-console.log(result.cached);
-console.log(result.trace);
-```
-
-:::
+  :::tabs-item{icon="i-lucide-check-circle" label="agent.complete() (Buffered)"}
+  `agent.complete(input)` drains the turn internally and resolves directly with [`ChatTurnResult`](/api-reference#chatturnresult):
+  
+  ```ts [src/buffered-turn.ts]
+  const result = await agent.complete({
+    message: "What is 15% of 2,400?",
+    userId: "user_123",
+    model: {
+      temperature: 0,
+    },
+  });
+  
+  console.log(result.text);
+  console.log(result.conversationId);
+  console.log(result.cached);
+  console.log(result.trace);
+  ```
+  :::
 ::
 
 ### Per-turn overrides (`ChatInput`)
@@ -427,10 +415,10 @@ console.log(result.trace);
 Every call to `agent.chat()` or `agent.complete()` accepts these request-scoped fields:
 
 ::collapsible{name="ChatInput properties"}
-:::field-group
-::::field{name="message" type="string" required}
-The user prompt for this turn.
-::::
+  :::field-group
+    ::::field{name="message" type="string" required}
+    The user prompt for this turn.
+    ::::
 
     ::::field{name="userId" type="string"}
     Owning user ID. Required whenever `conversation` is configured so database rows stay scoped to the owning user.
@@ -441,11 +429,11 @@ The user prompt for this turn.
     ::::
 
     ::::field{name="history" type="readonly HistoryMessage[]"}
-    Manual `HistoryMessage[]` list used only for stateless agents (ignored when `conversation` is configured).
+    Manual [`HistoryMessage[]`](/api-reference#historymessage) list used only for stateless agents (ignored when `conversation` is configured).
     ::::
 
     ::::field{name="files" type="readonly AttachmentInput[]"}
-    Attachments for this turn. A plain `File` is classified by MIME type; use `{ type: "image" | "audio" | "document", source }` for URLs and raw bytes. Parsed documents and transcripts become text parts and images become `image_url` parts. See [File Attachments](/agents/attachments).
+    [`AttachmentInput`](/api-reference#attachmentinput) attachments for this turn. A plain `File` is classified by MIME type; use `{ type: "image" | "audio" | "document", source }` for URLs and raw bytes. Parsed documents and transcripts become text parts and images become `image_url` parts. See [File Attachments](/agents/attachments).
     ::::
 
     ::::field{name="runId" type="string"}
@@ -457,7 +445,7 @@ The user prompt for this turn.
     ::::
 
     ::::field{name="model" type="Partial<Omit<ModelOptions, 'request'>>"}
-    Per-turn overrides for `model`, `temperature`, `maxTokens`, `thinkingEffort`, `tools`, or `body` (`request` remains agent-wide).
+    Per-turn [`ModelOptions`](/api-reference#modeloptions) overrides (`request` remains agent-wide).
     ::::
 
     ::::field{name="meta" type="Partial<TMeta>"}
@@ -467,8 +455,7 @@ The user prompt for this turn.
     ::::field{name="onConfirm" type="ToolConfirmationFn<TMeta>"}
     Per-turn confirmation callback `(toolName, args, ctx, execCtx) => boolean | Promise<boolean>` that overrides `AgentConfig.tools.onConfirm` for tools using `requireConfirmation` without their own `spec.onConfirm`. See [Confirmation Policy](/tools/confirmation-policy).
     ::::
-
-:::
+  :::
 ::
 
 #### `ChatInput.user`
@@ -476,10 +463,10 @@ The user prompt for this turn.
 Optional context about the person asking, formatted and appended to `systemInstructions` when any field is populated.
 
 ::collapsible{name="ChatInput.user properties"}
-:::field-group
-::::field{name="locale" type="string"}
-Locale hint, for example `"en-US"`.
-::::
+  :::field-group
+    ::::field{name="locale" type="string"}
+    Locale hint, for example `"en-US"`.
+    ::::
 
     ::::field{name="timezone" type="string"}
     Timezone hint, for example `"America/New_York"`.
@@ -496,8 +483,7 @@ Locale hint, for example `"en-US"`.
     ::::field{name="other" type="readonly string[]"}
     Additional facts included as a JSON array when non-empty.
     ::::
-
-:::
+  :::
 ::
 
 ::note
@@ -512,18 +498,23 @@ Information about the user:
 - Other: <JSON array of user.other>
 ```
 
-Only populated fields are included; if `input.user` has no populated fields, nothing is appended. For exact prompt formats injected by attachments, compaction, tool execution, and structured-output repair, see [File Attachments](/agents/attachments#understand-what-the-model-receives), [Conversations & Compaction](/agents/conversations-and-compaction#compaction-behavior), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-error-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode).
+Only populated fields are included; if `input.user` has no populated fields, nothing is appended. For other injected prompt formats, see:
+
+- [File Attachments](/agents/attachments#understand-what-the-model-receives) for parsed files and transcripts
+- [Conversations & Compaction](/agents/conversations-and-compaction#compaction-behavior) for rolling summaries
+- [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-error-messages) for tool-loop synthesis and errors
+- [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode) for validation repair retries
 ::
 
 #### `ChatInput.json` (`JsonOptions<S>`)
 
-Requests raw JSON mode (`response_format: { type: "json_object" }`) or Zod-validated structured output with automatic repair retries.
+Requests raw JSON mode (`response_format: { type: "json_object" }`) or Zod-validated structured output with automatic repair retries ([`JsonOptions`](/api-reference#jsonoptions)).
 
 ::collapsible{name="JsonOptions properties"}
-:::field-group
-::::field{name="validate" type="boolean"}
-When `false` or omitted, streams raw JSON text in `ChatTurnResult.text` with no extra validation call. When `true`, validates against `schema`, runs repair retries on mismatch, and populates `ChatTurnResult.structured` (non-streaming). Default: `false`.
-::::
+  :::field-group
+    ::::field{name="validate" type="boolean"}
+    When `false` or omitted, streams raw JSON text in `ChatTurnResult.text` with no extra validation call. When `true`, validates against `schema`, runs repair retries on mismatch, and populates `ChatTurnResult.structured` (non-streaming). Default: `false`.
+    ::::
 
     ::::field{name="schema" type="S extends z.ZodType"}
     Zod schema the answer must satisfy. Required when `validate: true`.
@@ -540,25 +531,23 @@ When `false` or omitted, streams raw JSON text in `ChatTurnResult.text` with no 
     ::::field{name="includeSchemaInPrompt" type="boolean"}
     Whether to include the rendered schema in each repair prompt. Default: `true`.
     ::::
-
-:::
+  :::
 ::
 
 ### Stream handle (`ChatStream<TStructured>`)
 
-Live stream handle returned by `agent.chat()`.
+Live [`ChatStream`](/api-reference#chatstream) handle returned by `agent.chat()`.
 
 ::collapsible{name="ChatStream properties"}
-:::field-group
-::::field{name="frames" type="AsyncIterable<SseFrame>"}
-Live event stream yielding `init`, `chunk`, `reasoning`, `tool_start`, `tool_end`, `error`, and `done` frames (plus any mid-call `agent_progress` or `workflow_progress` events emitted by tools).
-::::
+  :::field-group
+    ::::field{name="frames" type="AsyncIterable<SseFrame>"}
+    Live stream of [`SseFrame`](/api-reference#sseframe) events for the turn, including any mid-call progress or custom events emitted by tools.
+    ::::
 
     ::::field{name="done" type="Promise<ChatTurnResult<TStructured>>"}
     Resolves with the final `ChatTurnResult` when the turn finishes, aborts, or fails.
     ::::
-
-:::
+  :::
 ::
 
 ### Turn output (`ChatTurnResult<TStructured>`)
@@ -566,10 +555,10 @@ Live event stream yielding `init`, `chunk`, `reasoning`, `tool_start`, `tool_end
 Resolved by `stream.done` (from `agent.chat()`) and returned directly by `agent.complete()`.
 
 ::collapsible{name="ChatTurnResult properties"}
-:::field-group
-::::field{name="runId" type="string"}
-Present when `runs` is enabled.
-::::
+  :::field-group
+    ::::field{name="runId" type="string"}
+    Present when `runs` is enabled.
+    ::::
 
     ::::field{name="conversationId" type="number"}
     Present when `conversation` persistence is enabled.
@@ -584,7 +573,7 @@ Present when `runs` is enabled.
     ::::
 
     ::::field{name="trace" type="(MessageTrace & Record<string, unknown>) | null"}
-    Captured reasoning rounds, tool steps, and any fields contributed by configured `trace` extensions, or `null` if nothing was recorded.
+    Captured [`MessageTrace`](/api-reference#messagetrace) reasoning rounds, tool steps, and any fields contributed by configured `trace` extensions, or `null` if nothing was recorded.
     ::::
 
     ::::field{name="cached" type="boolean"}
@@ -598,13 +587,12 @@ Present when `runs` is enabled.
     ::::field{name="error" type="Error"}
     Set when a streaming turn failed.
     ::::
-
-:::
+  :::
 ::
 
 ### Transport-level request options (`model.request`)
 
-Use `model.request` (`ModelRequestOptions`) to attach OpenAI SDK transport options — such as custom headers, timeouts, retries, or query parameters — to every completion call made by the agent. It is bound once on the agent's client at construction (`createAgent()`) and applies uniformly across all turns and compaction calls (it cannot be overridden per turn via `input.model`):
+Use `model.request` ([`ModelRequestOptions`](/api-reference#modelrequestoptions)) to attach OpenAI SDK transport options (such as timeouts, retries, and custom headers) to every completion call. `createAgent()` binds these options once at construction for all turns and compaction calls, so you cannot override them per turn via `input.model`:
 
 ```ts [src/agents/request-options.ts]
 import { createAgent } from "@riavzon/ai";
@@ -645,34 +633,42 @@ process.on("SIGTERM", async () => {
 });
 ```
 
+## Inspect MCP servers with `agent.mcp`
+
+When `tools.mcp` is configured, `agent.mcp` exposes the live [`McpToolset`](/api-reference#mcptoolset) attached to the agent (otherwise it is `undefined`). Use it outside a turn to inspect servers, read resources or prompts, and run health checks or refreshes. See [MCP Tools](/tools/mcp-tools) for usage details.
+
 ## Escape the abstraction (`agent.config`)
 
-Every agent exposes `readonly config: AgentConfig<TMeta>` so you can inspect the resolved configuration or drop down to `executeToolLoop()`, `buildToolRegistry()`, and `runAgentStream()` directly whenever a route needs custom orchestration.
+Every agent exposes `readonly config: AgentConfig<TMeta>` so you can inspect the resolved configuration or drop down to [`executeToolLoop()`](/tools/tool-loop), [`buildToolRegistry()`](/tools/tool-middlewares), and [`runAgentStream()`](/sse/chat-primitives) directly whenever a route needs custom orchestration.
 
 ## Explore agent capabilities
 
 ::card-group
-:::card{icon="i-lucide-messages-square" title="Conversations & Compaction" to="/agents/conversations-and-compaction"}
-Persist multi-turn threads, replay tool traces across turns, and keep long histories inside token budgets.
-:::
+  :::card{icon="i-lucide-messages-square" title="Conversations & Compaction" to="/agents/conversations-and-compaction"}
+  Persist multi-turn threads, replay tool traces across turns, and keep long histories inside token budgets.
+  :::
 
-:::card{icon="i-lucide-braces" title="Structured Output" to="/agents/structured-output"}
-Request raw JSON mode or Zod-validated objects with automatic repair retries.
-:::
+  :::card{icon="i-lucide-braces" title="Structured Output" to="/agents/structured-output"}
+  Request raw JSON mode or Zod-validated objects with automatic repair retries.
+  :::
 
-:::card{icon="i-lucide-paperclip" title="File Attachments" to="/agents/attachments"}
-Attach PDFs, spreadsheets, images, and audio; configure each parser and control what the model receives and what is stored.
-:::
+  :::card{icon="i-lucide-paperclip" title="File Attachments" to="/agents/attachments"}
+  Attach documents, images, and audio, configure each parser, and control what the model receives and stores.
+  :::
 
-:::card{icon="i-lucide-gauge" title="Semantic Caching" to="/agents/semantic-caching"}
-Serve near-identical repeated questions from a vector-backed cache with tenant scoping and tool poisoning.
-:::
+  :::card{icon="i-lucide-gauge" title="Semantic Caching" to="/agents/semantic-caching"}
+  Serve near-identical repeated questions from a vector-backed cache with tenant scoping and exclusions for live-data tools.
+  :::
 
-:::card{icon="i-lucide-shield-check" title="Durable Agent Runs" to="/agents/agent-runs"}
-Back every agent turn with a database lease, Redis event stream, and client reattach support.
-:::
+  :::card{icon="i-lucide-plug" title="MCP Tools" to="/tools/mcp-tools"}
+  Connect Streamable HTTP or local stdio MCP servers with namespacing, caching, and live `agent.mcp` access.
+  :::
 
-:::card{icon="i-lucide-layers" title="Production Agent & Streaming Recipes" to="/agents/production-agent-and-streaming"}
-End-to-end kitchen-sink agent plus complete CLI, Web/Node HTTP server, and frontend SSE client consumers.
-:::
+  :::card{icon="i-lucide-shield-check" title="Durable Agent Runs" to="/agents/agent-runs"}
+  Back every agent turn with a database lease, Redis event stream, and client reattach support.
+  :::
+
+  :::card{icon="i-lucide-layers" title="Production Agent & Streaming Recipes" to="/agents/production-agent-and-streaming"}
+  Full-featured agent setup with complete CLI, HTTP server, and frontend SSE client examples.
+  :::
 ::

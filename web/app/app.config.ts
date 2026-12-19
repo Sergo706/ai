@@ -154,7 +154,7 @@ export default defineAppConfig({
         },
       },
       a: {
-        base: "text-highlighted font-medium border-b border-primary/35 hover:border-primary hover:text-primary transition-colors",
+        base: "text-highlighted font-medium border-b border-primary/35 hover:border-primary hover:text-primary [&>code]:border-primary/20 transition-colors",
       },
     },
   },
