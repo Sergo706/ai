@@ -109,6 +109,11 @@ describe("loadConfig", () => {
     await env.mod.cacheSet("k", "v", 5_000);
     expect(await env.mod.cacheGet("k")).toBe("v");
     expect(await env.redis?.get("k")).toBe("v");
+
+    await env.mod.cacheDel("k");
+    await env.mod.cacheDel("missing");
+    expect(await env.mod.cacheGet("k")).toBeNull();
+    expect(await env.redis?.get("k")).toBeNull();
   });
 
   it("truncates every table and resets the sequences", async () => {

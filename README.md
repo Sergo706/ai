@@ -55,7 +55,7 @@ either module system resolves the same API.
 Call `configuration()` once at startup. It validates the config, opens the
 database, runs migrations, and prepares the cache.
 
-```ts [boot.ts]
+```ts
 import OpenAI from "openai";
 import { configuration } from "@riavzon/ai";
 
@@ -89,7 +89,7 @@ An agent is built once and reused. Construction resolves the model, validates
 the config, connects MCP servers, and assembles the tool registry, so a mistake
 fails at startup rather than on the first user request.
 
-```ts [agent.ts]
+```ts
 import { createAgent } from "@riavzon/ai";
 
 const agent = await createAgent({
@@ -124,7 +124,7 @@ missing.
 
 The type argument on `ToolSpec` names the host metadata the factory reads.
 
-```ts [tools.ts]
+```ts
 import type { ToolSpec } from "@riavzon/ai";
 
 type RequestMeta = { tenantId: string; timezone: string };
@@ -149,7 +149,7 @@ const weather: ToolSpec<RequestMeta> = {
 
 Supply that metadata on the agent, then override any field per turn.
 
-```ts [agent.ts]
+```ts
 const agent = await createAgent<RequestMeta>({
   model: { model: "gpt-4o-mini" },
   systemInstructions: "You answer in one short paragraph.",
@@ -174,9 +174,10 @@ you have to undo.
 ## MCP tools
 
 Connect remote Streamable HTTP or local stdio MCP servers to expose their tools,
-resources, prompts, and interactive elicitation on the live connection.
+resources, prompts, progress updates, server instructions, and elicitation on
+the live connection.
 
-```ts [agent.ts]
+```ts
 const agent = await createAgent({
   model: { model: "gpt-4o-mini" },
   systemInstructions: "Use the available tools to answer.",
@@ -186,12 +187,15 @@ const agent = await createAgent({
         url: "https://mcp.example.com/mcp",
         namespace: "ex",
         requestTimeoutMs: 15_000,
+        resetTimeoutOnProgress: true,
+        maxTotalTimeoutMs: 300_000,
+        onProgress: (p, ctx) => console.log(`[${ctx.target}] ${p.progress}`),
       },
       {
         command: "npx",
         args: ["-y", "@modelcontextprotocol/server-filesystem", "/workspace"],
         namespace: "fs",
-        onElicit: async (params) => ({ action: "accept", content: {} }),
+        onElicit: async () => ({ action: "accept", content: {} }),
       },
     ],
   },
@@ -199,23 +203,25 @@ const agent = await createAgent({
 
 const guide = await agent.mcp?.readResource("file:///workspace/README.md");
 const rendered = await agent.mcp?.getPrompt("review", { file: "agent.ts" });
+const serverNotes = agent.mcp?.instructions ?? [];
 ```
 
 Each server tool becomes an OpenAI function definition and a matching
 `ToolSpec` whose handler calls back on the live connection. Namespacing keeps
-tool names unique, exclusion lists hide the tools you do not want, per-server
-`requestTimeoutMs` bounds every RPC, and a per-server policy applies a cache
-TTL, a call cap, confirmation gating, and a concurrency limit to every tool from
-that server. Servers that advertise MCP resources or prompts populate
-`agent.mcp.resources`, `agent.mcp.resourceTemplates`, and `agent.mcp.prompts`,
-and `onElicit` answers server-initiated `form` or `url` elicitation requests.
+tool names unique, exclusion lists hide the tools you do not want, and a
+per-server policy applies a cache TTL, a call cap, confirmation gating, and a
+concurrency limit to every tool from that server. Set `requestTimeoutMs` (plus
+optional `resetTimeoutOnProgress`, `maxTotalTimeoutMs`, and `onProgress`) to
+bound long-running calls while streaming live progress, and inspect
+`agent.mcp.resources`, `agent.mcp.resourceTemplates`, `agent.mcp.prompts`, and
+`agent.mcp.instructions` directly (never auto-injected into your system prompt).
 
 ## RAG
 
 The retrieval helpers cover the whole path from raw text to searchable chunks,
 and the same code runs on both database dialects.
 
-```ts [rag.ts]
+```ts
 import { generateEmbedding, prepareScrape } from "@riavzon/ai";
 
 const prepared = await prepareScrape(title, markdown, jsonData, {
@@ -246,7 +252,7 @@ The loop itself owns the control flow. You supply adapters for the work: where
 local evidence comes from, how a search intent is discovered, which targets to
 execute, and whether the result is good enough.
 
-```ts [research.ts]
+```ts
 import { AgenticWorkflowLoop, type WorkflowBudgets } from "@riavzon/ai";
 
 const budgets: WorkflowBudgets = {
@@ -320,7 +326,7 @@ previous process, then starts the recovery sweep. Call it once per process,
 after `configuration()`, and register every resumer first so the sweep knows
 what it is allowed to adopt.
 
-```ts [boot.ts]
+```ts
 import { registerRunResumer, startRuns } from "@riavzon/ai";
 
 registerRunResumer({

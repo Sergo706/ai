@@ -4,7 +4,7 @@ import type { FileInput, ImageDetail } from "../chat/attachments";
 import type { AllowedAudioMime } from "../utils/parseAudioFiles";
 import type { ToolConfirmationFn, ToolSpec } from "../tools/toolRegistry";
 import type { CommonTools } from "../tools/common-tools-handlers/specs";
-import type { McpServerConfig, McpToolset } from "../types/mcp";
+import type { McpServerConfig, McpToolset } from "../tools/mcp";
 import type { TraceExtension } from "../chat/traceCollector";
 import type { Compaction, HistoryMessage } from "../types/Compaction";
 import type { SseFrame } from "../types/Chat";

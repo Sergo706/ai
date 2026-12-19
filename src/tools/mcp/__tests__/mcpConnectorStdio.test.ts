@@ -4,9 +4,8 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgent } from "~/agents/createAgent.js";
 import { aiClients } from "~/config/config.js";
-import { createMcpToolset } from "~/tools/mcpConnector.js";
+import { createMcpToolset, type McpToolset } from "~/tools/mcp/index.js";
 import { buildToolRegistry } from "~/tools/toolRegistry.js";
-import type { McpToolset } from "~/types/mcp.js";
 import { libLog, resetLibLogger } from "~~/test/test-utils/logger.js";
 import {
   type McpServerHandle,

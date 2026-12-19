@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createMcpToolset } from "~/tools/mcpConnector.js";
+import { createMcpToolset } from "~/tools/mcp/index.js";
 import { buildToolRegistry } from "~/tools/toolRegistry.js";
 import { libLog, resetLibLogger } from "~~/test/test-utils/logger.js";
 import {

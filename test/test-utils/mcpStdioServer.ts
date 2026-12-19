@@ -8,7 +8,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { McpStdioServerConfig } from "../../src/types/mcp";
+import type { McpStdioServerConfig } from "../../src/tools/mcp";
 import type {
   McpPromptFixture,
   McpPromptResultFixture,
@@ -68,6 +68,15 @@ export interface McpStdioFixtureOptions extends Omit<
   callDelayMs?: number;
   /** Send an `elicitation/create` request to the client during `tools/call` and return its result. */
   elicitOnCall?: McpStdioElicitConfig;
+  /** Optional server-wide usage instructions returned in the `initialize` reply. */
+  instructions?: string;
+  /** Emit scheduled `notifications/progress` frames during `tools/call` when `_meta.progressToken` is set. */
+  progressStepsOnCall?: readonly {
+    delayMs: number;
+    progress: number;
+    total?: number;
+    message?: string;
+  }[];
   /** Exit with this status code immediately on startup, before handshake. */
   exitCodeOnStart?: number;
   /** Reject the `initialize` request with a JSON-RPC error while staying alive. */
@@ -150,6 +159,8 @@ export function createStdioMcpFixture(
     callStderr,
     callDelayMs,
     elicitOnCall,
+    instructions,
+    progressStepsOnCall,
     exitCodeOnStart,
     failInitialize,
     crashOnCall,
@@ -196,6 +207,8 @@ export function createStdioMcpFixture(
       callStderr,
       callDelayMs,
       elicitOnCall,
+      instructions,
+      progressStepsOnCall,
       exitCodeOnStart,
       failInitialize,
       crashOnCall,

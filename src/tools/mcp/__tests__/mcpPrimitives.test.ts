@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { createAgent } from "~/agents/createAgent.js";
-import { createMcpToolset } from "~/tools/mcpConnector.js";
-import type { McpToolset } from "~/types/mcp.js";
+import { createMcpToolset, type McpToolset } from "~/tools/mcp/index.js";
 import {
   type McpServerHandle,
   startMcpServer,
@@ -129,25 +128,33 @@ describe("MCP primitives, timeouts, and elicitation", () => {
     STDIO_TEST_TIMEOUT_MS,
   );
 
-  it("skips resource and prompt RPCs when a server does not advertise those capabilities", async () => {
+  it("skips resource and prompt RPCs on tool-only servers and normalizes empty tool errors", async () => {
     const server = await spawnHttp({
-      tools: [{ name: "ping", result: "pong" }],
+      tools: [
+        { name: "ping", result: "pong" },
+        { name: "empty_err", isError: true, content: [] },
+      ],
     });
-
     const toolset = await connect([
       { url: server.url, namespace: "toolsOnly" },
     ]);
-
     expect(toolset.resources).toEqual([]);
     expect(toolset.resourceTemplates).toEqual([]);
     expect(toolset.prompts).toEqual([]);
     expect(server.methods).not.toContain("resources/list");
     expect(server.methods).not.toContain("resources/templates/list");
     expect(server.methods).not.toContain("prompts/list");
-
     await expect(toolset.readResource("file:///any.txt")).rejects.toThrow(
       'No connected MCP server supports resources for URI "file:///any.txt".',
     );
+    const errSpec = toolset.specs.find(
+      (s) => s.name === "toolsOnly__empty_err",
+    );
+    if (!errSpec) throw new Error("Expected empty_err spec");
+    expect(parseToolError(await invokeSpec(errSpec))).toEqual({
+      code: "MCP_TOOL_ERROR",
+      message: "The MCP tool reported an error.",
+    });
   });
 
   it("paginates resources and templates, parses binary blobs, and reads dynamic template URIs", async () => {
@@ -228,6 +235,9 @@ describe("MCP primitives, timeouts, and elicitation", () => {
     const noTemplates = await spawnHttp({
       tools: [],
       resources: [{ uri: "file:///only.txt", name: "only.txt" }],
+      resourceContents: {
+        "file:///only.txt": [{ uri: "file:///only.txt", text: "only-text" }],
+      },
       omitResourceTemplatesMethod: true,
     });
 
@@ -236,6 +246,9 @@ describe("MCP primitives, timeouts, and elicitation", () => {
       { uri: "file:///only.txt", name: "only.txt" },
     ]);
     expect(toolset.resourceTemplates).toEqual([]);
+    const only = await toolset.readResource("file:///only.txt");
+    expect(only.text).toBe("only-text");
+    expect("namespace" in only).toBe(false);
 
     const brokenTemplates = await spawnHttp({
       tools: [],
@@ -254,41 +267,37 @@ describe("MCP primitives, timeouts, and elicitation", () => {
   it("disambiguates resources across servers by namespace and errors on ambiguity or unknown namespace", async () => {
     const first = await spawnHttp({
       tools: [],
-      resources: [{ uri: "file:///shared.txt", name: "shared.txt" }],
+      resources: [{ uri: "file:///s.txt", name: "s.txt" }],
       resourceContents: {
-        "file:///shared.txt": [{ uri: "file:///shared.txt", text: "from-a" }],
+        "file:///s.txt": [{ uri: "file:///s.txt", text: "from-a" }],
         "file:///dyn/1": [{ uri: "file:///dyn/1", text: "dyn-a" }],
       },
     });
     const second = await spawnHttp({
       tools: [],
-      resources: [{ uri: "file:///shared.txt", name: "shared.txt" }],
+      resources: [{ uri: "file:///s.txt", name: "s.txt" }],
       resourceContents: {
-        "file:///shared.txt": [{ uri: "file:///shared.txt", text: "from-b" }],
+        "file:///s.txt": [{ uri: "file:///s.txt", text: "from-b" }],
         "file:///dyn/1": [{ uri: "file:///dyn/1", text: "dyn-b" }],
       },
     });
-
     const toolset = await connect([
       { url: first.url, namespace: "alpha" },
       { url: second.url, namespace: "beta" },
     ]);
-
-    await expect(toolset.readResource("file:///shared.txt")).rejects.toThrow(
-      'Multiple MCP servers advertise resource "file:///shared.txt"; pass { namespace } to disambiguate.',
+    await expect(toolset.readResource("file:///s.txt")).rejects.toThrow(
+      'Multiple MCP servers advertise resource "file:///s.txt"; pass { namespace } to disambiguate.',
     );
     await expect(toolset.readResource("file:///dyn/1")).rejects.toThrow(
       'Multiple MCP servers support resources and none explicitly lists "file:///dyn/1"; pass { namespace } to select a server.',
     );
     await expect(
-      toolset.readResource("file:///shared.txt", { namespace: "missing" }),
+      toolset.readResource("file:///s.txt", { namespace: "missing" }),
     ).rejects.toThrow('No connected MCP server matches namespace "missing".');
-
-    const fromB = await toolset.readResource("file:///shared.txt", {
+    const fromB = await toolset.readResource("file:///s.txt", {
       namespace: "beta",
     });
-    expect(fromB.text).toBe("from-b");
-    expect(fromB.namespace).toBe("beta");
+    expect(fromB).toMatchObject({ text: "from-b", namespace: "beta" });
   });
 
   it("discovers paginated prompts, renders OpenAI chatMessages, and disambiguates by namespace", async () => {
@@ -344,11 +353,16 @@ describe("MCP primitives, timeouts, and elicitation", () => {
 
     const secondary = await spawnHttp({
       tools: [],
-      prompts: [{ name: "shared_prompt" }],
+      prompts: [{ name: "shared_prompt" }, { name: "solo_prompt" }],
       promptResults: {
         shared_prompt: {
           messages: [
             { role: "user", content: { type: "text", text: "from-secondary" } },
+          ],
+        },
+        solo_prompt: {
+          messages: [
+            { role: "user", content: { type: "text", text: "from-solo" } },
           ],
         },
       },
@@ -365,7 +379,12 @@ describe("MCP primitives, timeouts, and elicitation", () => {
       { name: "review", namespace: "code" },
       { name: "shared_prompt", namespace: "code" },
       { name: "shared_prompt", namespace: undefined },
+      { name: "solo_prompt", namespace: undefined },
     ]);
+
+    const solo = await toolset.getPrompt("solo_prompt");
+    expect(solo.namespace).toBeUndefined();
+    expect(solo.chatMessages).toEqual([{ role: "user", content: "from-solo" }]);
 
     const rendered = await toolset.getPrompt("review", { file: "agent.ts" });
     expect(rendered.name).toBe("review");
@@ -476,7 +495,7 @@ describe("MCP primitives, timeouts, and elicitation", () => {
           elicitationId: "elicit-auth-1",
         },
         onElicit: {
-          modes: ["form", "url"],
+          modes: ["url"],
           handler: () => ({ action: "decline" }),
         },
       });
@@ -495,24 +514,12 @@ describe("MCP primitives, timeouts, and elicitation", () => {
         defaultModesFixture.config,
       ]);
 
-      const formInit = formFixture
-        .readLog()
-        .requests.find((r) => r.method === "initialize");
-      expect(formInit?.params?.capabilities).toEqual({
-        elicitation: { form: {} },
-      });
-
-      const urlInit = urlFixture
-        .readLog()
-        .requests.find((r) => r.method === "initialize");
-      expect(urlInit?.params?.capabilities).toEqual({
-        elicitation: { form: {}, url: {} },
-      });
-
-      const defaultInit = defaultModesFixture
-        .readLog()
-        .requests.find((r) => r.method === "initialize");
-      expect(defaultInit?.params?.capabilities).toEqual({
+      const readInitCaps = (f: McpStdioFixtureHandle): unknown =>
+        f.readLog().requests.find((r) => r.method === "initialize")?.params
+          ?.capabilities;
+      expect(readInitCaps(formFixture)).toEqual({ elicitation: { form: {} } });
+      expect(readInitCaps(urlFixture)).toEqual({ elicitation: { url: {} } });
+      expect(readInitCaps(defaultModesFixture)).toEqual({
         elicitation: { form: {} },
       });
 
@@ -536,8 +543,7 @@ describe("MCP primitives, timeouts, and elicitation", () => {
         },
       ]);
 
-      const authResult = await invokeSpec(authSpec);
-      expect(authResult).toEqual({ action: "decline" });
+      expect(await invokeSpec(authSpec)).toEqual({ action: "decline" });
     },
     STDIO_TEST_TIMEOUT_MS,
   );
@@ -567,14 +573,15 @@ describe("MCP primitives, timeouts, and elicitation", () => {
         "file:///guide.md",
       ]);
       expect(withMcp.mcp?.prompts.map((p) => p.name)).toEqual(["greet"]);
-      const doc = await withMcp.mcp?.readResource("file:///guide.md");
-      expect(doc?.text).toBe("Guide body");
-      const prompt = await withMcp.mcp?.getPrompt("greet");
-      expect(prompt?.chatMessages).toEqual([{ role: "user", content: "Hi!" }]);
+      expect((await withMcp.mcp?.readResource("file:///guide.md"))?.text).toBe(
+        "Guide body",
+      );
+      expect((await withMcp.mcp?.getPrompt("greet"))?.chatMessages).toEqual([
+        { role: "user", content: "Hi!" },
+      ]);
     } finally {
       await withMcp.close();
     }
-
     const withoutMcp = await createAgent({
       model: { model: "gpt-4o-mini" },
       systemInstructions: "Test agent.",

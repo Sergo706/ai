@@ -51,6 +51,13 @@ interface ElicitOnCallConfig {
   elicitationId?: string;
 }
 
+interface ProgressStepFixture {
+  delayMs: number;
+  progress: number;
+  total?: number;
+  message?: string;
+}
+
 interface FixtureConfig {
   tools?: readonly ToolFixture[];
   toolsFile?: string;
@@ -65,6 +72,8 @@ interface FixtureConfig {
   promptsFile?: string;
   promptResults?: Record<string, PromptResultFixture>;
   advertisePrompts?: boolean;
+  instructions?: string;
+  progressStepsOnCall?: readonly ProgressStepFixture[];
   recordFile?: string;
   pageSize?: number;
   startupStderr?: readonly string[];
@@ -245,6 +254,9 @@ function handleMessage(message: JsonRpcMessage): void {
           ...(hasPrompts ? { prompts: {} } : {}),
         },
         serverInfo: { name: "stdio-fixture", version: "0.0.1" },
+        ...(config.instructions === undefined
+          ? {}
+          : { instructions: config.instructions }),
       },
     });
     return;
@@ -477,10 +489,43 @@ function handleMessage(message: JsonRpcMessage): void {
       });
     };
 
-    if (config.callDelayMs !== undefined) {
-      setTimeout(respondToCall, config.callDelayMs);
+    const finishCall = (): void => {
+      if (config.callDelayMs !== undefined) {
+        setTimeout(respondToCall, config.callDelayMs);
+      } else {
+        respondToCall();
+      }
+    };
+
+    const meta = message.params?._meta as
+      { progressToken?: string | number } | undefined;
+    const progressToken = meta?.progressToken;
+    const steps = config.progressStepsOnCall ?? [];
+
+    if (steps.length > 0) {
+      let elapsed = 0;
+      for (const step of steps) {
+        elapsed += step.delayMs;
+        setTimeout(() => {
+          if (progressToken !== undefined) {
+            send({
+              jsonrpc: "2.0",
+              method: "notifications/progress",
+              params: {
+                progressToken,
+                progress: step.progress,
+                ...(step.total === undefined ? {} : { total: step.total }),
+                ...(step.message === undefined
+                  ? {}
+                  : { message: step.message }),
+              },
+            });
+          }
+        }, elapsed);
+      }
+      setTimeout(finishCall, elapsed);
     } else {
-      respondToCall();
+      finishCall();
     }
     return;
   }

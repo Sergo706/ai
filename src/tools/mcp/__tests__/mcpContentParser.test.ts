@@ -1,7 +1,9 @@
 import { Buffer } from "node:buffer";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { createMcpToolset } from "~/tools/mcpConnector.js";
-import type { McpContentParserOptions } from "~/types/mcp.js";
+import {
+  createMcpToolset,
+  type McpContentParserOptions,
+} from "~/tools/mcp/index.js";
 import { libLog } from "~~/test/test-utils/logger.js";
 import {
   type McpServerHandle,

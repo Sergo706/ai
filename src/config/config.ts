@@ -160,6 +160,21 @@ export async function cacheSet(
 }
 
 /**
+ * Remove one cached value.
+ *
+ * @param key - Cache key. No-op when absent.
+ * @throws If `configuration()` has not run yet.
+ */
+export async function cacheDel(key: string): Promise<void> {
+  const store = getStorage();
+  if (store instanceof MiniCache) {
+    store.del(key);
+    return;
+  }
+  await store.del(key);
+}
+
+/**
  * Read several cached values at once.
  *
  * @param keys - Keys to read. An empty array returns `[]` without a round trip.

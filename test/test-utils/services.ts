@@ -55,12 +55,12 @@ export async function truncateAll(
 /**
  * Deletes every key the library writes.
  *
- * The run streams are namespaced `run:<id>:events` and the tool cache is
- * `toolcache:*`, so a scan on those two prefixes is enough and cannot touch an
- * unrelated database on a shared server.
+ * The run streams are namespaced `run:<id>:events`, the tool cache is
+ * `toolcache:*`, and MCP cache/prior entries are `ai:mcp:*`, so a scan on those
+ * prefixes is enough and cannot touch an unrelated database on a shared server.
  */
 export async function flushRedis(redis: Redis): Promise<void> {
-  for (const pattern of ["run:*", "toolcache:*"]) {
+  for (const pattern of ["run:*", "toolcache:*", "ai:mcp:*"]) {
     let cursor = "0";
     do {
       const [next, keys] = await redis.scan(

@@ -1,6 +1,5 @@
 import type { ChatCompletionTool } from "openai/resources";
-import { createMcpToolset } from "../tools/mcpConnector";
-import type { McpToolset } from "../types/mcp";
+import { createMcpToolset, type McpToolset } from "../tools/mcp";
 import {
   buildToolRegistry,
   type ToolFactoryContext,

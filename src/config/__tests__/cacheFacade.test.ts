@@ -87,6 +87,9 @@ describe("cache facade on MiniCache", () => {
     expect(await env.mod.cacheGet("missing")).toBeNull();
     await env.mod.cacheSet("k", "v", 5_000);
     expect(await env.mod.cacheGet("k")).toBe("v");
+    await env.mod.cacheDel("k");
+    expect(await env.mod.cacheGet("k")).toBeNull();
+    await env.mod.cacheDel("missing");
   });
 
   it("returns an empty page for an empty key list without touching storage", async () => {

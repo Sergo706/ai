@@ -8,6 +8,7 @@ export {
   configuration,
   getConfiguration,
   aiClients,
+  cacheDel,
   cacheGet,
   cacheGetMany,
   cacheSet,

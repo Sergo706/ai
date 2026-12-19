@@ -1,28 +1,23 @@
 import { Buffer } from "node:buffer";
-import type { Logger } from "../config/configSchema";
+import type { Logger } from "../../config/configSchema";
+import { parseDocuments } from "../../utils/documentParser";
+import {
+  parseImagesToB64,
+  type ParseImagesOptions,
+} from "../../utils/imageTypeTob64";
+import {
+  isWhisperConfigured,
+  parseAudioFiles,
+  type ParseAudioOptions,
+} from "../../utils/parseAudioFiles/parseAudioFiles";
+import { buffersToFiles } from "../../utils/toFile";
 import type {
   McpAudioParserOptions,
   McpContentParserOptions,
   McpDocumentParserOptions,
   McpImageParserOptions,
-} from "../types/mcp";
-import { parseDocuments, type ParseFileLimits } from "../utils/documentParser";
-import {
-  parseImagesToB64,
-  type ParseImagesOptions,
-} from "../utils/imageTypeTob64";
-import {
-  isWhisperConfigured,
-  parseAudioFiles,
-  type ParseAudioOptions,
-} from "../utils/parseAudioFiles/parseAudioFiles";
-import { buffersToFiles } from "../utils/toFile";
-
-export interface ResolvedMcpContentParsers {
-  images: ParseImagesOptions | null;
-  audio: ParseAudioOptions | null;
-  documents: ParseFileLimits | null;
-}
+} from "./types/contentParsers";
+import type { ResolvedMcpContentParsers } from "./types/internal";
 
 const NO_PARSERS: ResolvedMcpContentParsers = {
   images: null,
@@ -30,6 +25,7 @@ const NO_PARSERS: ResolvedMcpContentParsers = {
   documents: null,
 };
 
+/** Normalizes optional per-server binary content parser settings. */
 export function resolveContentParsers(
   config: McpContentParserOptions | undefined,
 ): ResolvedMcpContentParsers {
@@ -238,7 +234,7 @@ async function formatContentBlock(
 }
 
 /**
- * Flatten MCP content blocks into the text a tool result carries.
+ * Flattens MCP content blocks into plain text.
  *
  * `parsers` is `null` for the text-only path (error results and the master
  * switch off), which drops every binary block.
