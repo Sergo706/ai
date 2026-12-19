@@ -19,7 +19,7 @@ export default defineNuxtConfig({
   $production: {
     studio: false,
     routeRules: {
-          "/": { prerender: true, cache: { maxAge: 60 * 60 * 24 * 30 } },
+      "/": { prerender: true, cache: { maxAge: 60 * 60 * 24 * 30 } },
     },
     nitro: {
       prerender: {
@@ -50,7 +50,7 @@ export default defineNuxtConfig({
       viewTransition: false,
     },
   },
-  
+
   site: {
     url: "https://ai.riavzon.com",
     name: "Riavzon AI",
