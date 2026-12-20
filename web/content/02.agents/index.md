@@ -356,58 +356,60 @@ Reserved per-agent [`EmbeddingOptions`](/api-reference/agents#embeddingoptions) 
 Every [`Agent<TMeta>`](/api-reference/agents#agent) exposes two execution methods, plus `mcp`, `close()`, and `readonly config`.
 
 ::tabs
-  :::tabs-item{icon="i-lucide-radio" label="agent.chat() (Streaming)"}
-  `agent.chat(input)` returns `{ frames, done }`:
+:::tabs-item{icon="i-lucide-radio" label="agent.chat() (Streaming)"}
+`agent.chat(input)` returns `{ frames, done }`:
 
-  - **`frames`:** an `AsyncIterable` of [`SseFrame`](/api-reference/sse#sseframe) events emitted as the turn runs.
-  - **`done`:** a `Promise<ChatTurnResult>` that resolves when the turn finishes, aborts, or fails.
+- **`frames`:** an `AsyncIterable` of [`SseFrame`](/api-reference/sse#sseframe) events emitted as the turn runs.
+- **`done`:** a `Promise<ChatTurnResult>` that resolves when the turn finishes, aborts, or fails.
 
-  ```ts [src/stream-turn.ts]
-  const stream = await agent.chat({
-    message: "Summarize our latest Q4 billing report.",
-    userId: "user_123",
-    conversationId: 7,
-    meta: { tenantId: "acme", plan: "enterprise" },
-    user: {
-      locale: "en-US",
-      timezone: "America/New_York",
-      currentDate: "2026-03-15",
-    },
-  });
+```ts [src/stream-turn.ts]
+const stream = await agent.chat({
+  message: "Summarize our latest Q4 billing report.",
+  userId: "user_123",
+  conversationId: 7,
+  meta: { tenantId: "acme", plan: "enterprise" },
+  user: {
+    locale: "en-US",
+    timezone: "America/New_York",
+    currentDate: "2026-03-15",
+  },
+});
 
-  for await (const event of stream.frames) {
-    if (event.type === "chunk") {
-      process.stdout.write(String(event.text));
-    }
+for await (const event of stream.frames) {
+  if (event.type === "chunk") {
+    process.stdout.write(String(event.text));
   }
+}
 
-  const result = await stream.done;
-  console.log("\nTools used:", result.toolsUsed);
-  ```
+const result = await stream.done;
+console.log("\nTools used:", result.toolsUsed);
+```
 
-    ::::warning
-    When `runs` is **not** configured, the tool loop starts lazily when the first frame is pulled from `stream.frames`. If you never iterate `stream.frames`, `stream.done` never resolves. Use `agent.complete()` whenever you only need the final result.
-    ::::
-  :::
+::::warning
+When `runs` is **not** configured, the tool loop starts lazily when the first frame is pulled from `stream.frames`. If you never iterate `stream.frames`, `stream.done` never resolves. Use `agent.complete()` whenever you only need the final result.
+::::
 
-  :::tabs-item{icon="i-lucide-check-circle" label="agent.complete() (Buffered)"}
-  `agent.complete(input)` drains the turn internally and resolves directly with [`ChatTurnResult`](/api-reference/agents#chatturnresult):
+:::
 
-  ```ts [src/buffered-turn.ts]
-  const result = await agent.complete({
-    message: "What is 15% of 2,400?",
-    userId: "user_123",
-    model: {
-      temperature: 0,
-    },
-  });
+:::tabs-item{icon="i-lucide-check-circle" label="agent.complete() (Buffered)"}
+`agent.complete(input)` drains the turn internally and resolves directly with [`ChatTurnResult`](/api-reference/agents#chatturnresult):
 
-  console.log(result.text);
-  console.log(result.conversationId);
-  console.log(result.cached);
-  console.log(result.trace);
-  ```
-  :::
+```ts [src/buffered-turn.ts]
+const result = await agent.complete({
+  message: "What is 15% of 2,400?",
+  userId: "user_123",
+  model: {
+    temperature: 0,
+  },
+});
+
+console.log(result.text);
+console.log(result.conversationId);
+console.log(result.cached);
+console.log(result.trace);
+```
+
+:::
 ::
 
 ### Per-turn overrides (`ChatInput`)
