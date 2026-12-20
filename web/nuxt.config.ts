@@ -29,6 +29,26 @@ export default defineNuxtConfig({
       cloudflare: {
         deployConfig: true,
         nodeCompat: true,
+        pages: {
+          defaultRoutes: false,
+          routes: {
+            include: [
+              "/api/*",
+              "/mcp",
+              "/mcp/*",
+              "/__nuxt_content/*",
+              "/__nuxt_island/*",
+              "/_og/*",
+              "/.well-known/*",
+              "/robots.txt",
+            ],
+            exclude: [
+              "/__nuxt_content/docs/sql_dump.txt",
+              "/__nuxt_content/landing/sql_dump.txt",
+              "/.well-known/skills/*",
+            ],
+          },
+        },
         wrangler: {
           name: "ai",
           d1_databases: [
