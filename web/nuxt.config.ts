@@ -32,11 +32,7 @@ export default defineNuxtConfig({
         pages: {
           defaultRoutes: false,
           routes: {
-            include: [
-              "/api/*",
-              "/mcp",
-              "/mcp/*",
-            ],
+            include: ["/api/*", "/mcp", "/mcp/*"],
             exclude: [
               "/__nuxt_content/docs/sql_dump.txt",
               "/__nuxt_content/landing/sql_dump.txt",
