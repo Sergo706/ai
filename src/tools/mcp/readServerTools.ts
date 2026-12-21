@@ -106,7 +106,10 @@ export async function readServerTools(
               );
             }
 
-            return result.structuredContent === undefined
+            const hasNonTextContent = result.content.some(
+              (block) => block.type !== "text",
+            );
+            return result.structuredContent === undefined || hasNonTextContent
               ? text
               : result.structuredContent;
           } catch (err: unknown) {

@@ -52,9 +52,18 @@ function resource(
 async function callTool(
   content: readonly Record<string, unknown>[],
   contentParsers?: McpContentParserOptions,
+  structured?: unknown,
 ): Promise<unknown> {
   const server = track(
-    await startMcpServer({ tools: [{ name: "tool", content }] }),
+    await startMcpServer({
+      tools: [
+        {
+          name: "tool",
+          content,
+          ...(structured === undefined ? {} : { structured }),
+        },
+      ],
+    }),
   );
   const toolset = await createMcpToolset([
     contentParsers === undefined
@@ -177,6 +186,40 @@ describe("[mcp] binary content blocks", () => {
     expect(text).toContain("- Total Pages: 1");
     expect(text).toContain("Page one body");
     expect(text.endsWith("\n</file>")).toBe(true);
+  });
+
+  it("parses an image block even when the server mirrors it in structuredContent", async () => {
+    const image = {
+      type: "image",
+      data: toBase64(PNG_BYTES),
+      mimeType: "image/png",
+    };
+    const output = await callTool([image], undefined, { content: [image] });
+
+    expect(output).toBe('<image mimeType="image/png" bytes="70" />');
+  });
+
+  it("parses a resource blob even when the server mirrors it in structuredContent", async () => {
+    const blob = resource(
+      "file:///docs/notes.txt",
+      "text/plain",
+      "hello from blob",
+    );
+    const output = await callTool([blob], undefined, {
+      content: [blob.resource],
+    });
+
+    expect(output).toBe('<file name="notes.txt">\nhello from blob\n</file>');
+  });
+
+  it("keeps text structuredContent in preference to the text block", async () => {
+    const output = await callTool(
+      [{ type: "text", text: "ignored" }],
+      undefined,
+      { content: "preferred" },
+    );
+
+    expect(output).toEqual({ content: "preferred" });
   });
 
   it("keeps inline resource text and drops blob resources without a MIME type", async () => {
