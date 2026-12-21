@@ -23,7 +23,7 @@ export default defineNuxtConfig({
       prerender: {
         autoSubfolderIndex: false,
         crawlLinks: true,
-        routes: ["/", "/sitemap.xml"],
+        routes: ["/", "/sitemap.xml", "/404.html"],
       },
       preset: "cloudflare-pages",
       cloudflare: {
@@ -33,10 +33,7 @@ export default defineNuxtConfig({
           defaultRoutes: false,
           routes: {
             include: ["/api/*", "/mcp", "/mcp/*"],
-            exclude: [
-              "/__nuxt_content/docs/sql_dump.txt",
-              "/__nuxt_content/landing/sql_dump.txt",
-            ],
+            exclude: [],
           },
         },
         wrangler: {
