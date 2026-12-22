@@ -28,6 +28,7 @@ export interface CommonToolEntry<TMeta = unknown> extends Partial<
     | "stream"
     | "requireConfirmation"
     | "onConfirm"
+    | "maxResultTokens"
   >
 > {
   /** Which built-in tool this entry configures. */
@@ -127,6 +128,9 @@ function assemble<TMeta>(
 
   const onConfirm = override.onConfirm ?? base.onConfirm;
   if (onConfirm !== undefined) spec.onConfirm = onConfirm;
+
+  const maxResultTokens = override.maxResultTokens ?? base.maxResultTokens;
+  if (maxResultTokens !== undefined) spec.maxResultTokens = maxResultTokens;
 
   return spec;
 }

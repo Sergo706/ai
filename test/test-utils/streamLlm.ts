@@ -14,6 +14,118 @@ export function delta(
   };
 }
 
+/** A streamed tool-call delta for choice 0. */
+export function toolCallDelta(
+  index: number,
+  id: string,
+  name: string,
+  args: string,
+  finish: string | null = null,
+): unknown {
+  return {
+    choices: [
+      {
+        index: 0,
+        delta: {
+          tool_calls: [
+            {
+              index,
+              id,
+              type: "function",
+              function: { name, arguments: args },
+            },
+          ],
+        },
+        finish_reason: finish,
+      },
+    ],
+  };
+}
+
+/**
+ * The trailing usage frame providers send when
+ * `stream_options.include_usage` is set: no choices, only token counts.
+ */
+export function usageFrame(
+  promptTokens: number,
+  completionTokens = 0,
+): unknown {
+  return {
+    choices: [],
+    usage: {
+      prompt_tokens: promptTokens,
+      completion_tokens: completionTokens,
+      total_tokens: promptTokens + completionTokens,
+    },
+  };
+}
+
+/** A non-streamed chat completion carrying `content`. */
+export function completionOf(content: string | null, model = "test-model") {
+  return {
+    id: "chatcmpl-test",
+    object: "chat.completion",
+    created: 0,
+    model,
+    choices: [
+      {
+        index: 0,
+        finish_reason: "stop",
+        logprobs: null,
+        message: { role: "assistant", content, refusal: null },
+      },
+    ],
+  };
+}
+
+export interface RoutedFakeOptions {
+  /** Frames for each streamed request, consumed in order; the last repeats. */
+  streams: readonly (readonly unknown[])[];
+  /** Responses for each `stream: false` request, consumed in order; the last repeats. */
+  completions?: readonly unknown[];
+}
+
+/**
+ * A client that streams for `stream: true` requests and resolves completion
+ * objects for `stream: false` ones, like a real provider.
+ *
+ * Code paths that mix a streamed tool loop with a side completion (e.g. a
+ * mid-turn summary) need both shapes from the same client.
+ */
+export function routedFake(options: RoutedFakeOptions) {
+  const streamed: Record<string, unknown>[] = [];
+  const completed: Record<string, unknown>[] = [];
+  let streamIndex = 0;
+  let completionIndex = 0;
+
+  const create = vi.fn((body: Record<string, unknown>) => {
+    if (body.stream === false) {
+      completed.push(body);
+      const list = options.completions ?? [];
+      const next = list[Math.min(completionIndex, list.length - 1)];
+      completionIndex += 1;
+      return Promise.resolve(next);
+    }
+    streamed.push(body);
+    const frames =
+      options.streams[Math.min(streamIndex, options.streams.length - 1)] ?? [];
+    streamIndex += 1;
+    async function* generate(): AsyncGenerator {
+      for (const frame of frames) yield frame;
+    }
+    return Promise.resolve(generate());
+  });
+
+  return {
+    client: { chat: { completions: { create } } },
+    create,
+    /** Bodies of streamed requests, in order. */
+    streamed,
+    /** Bodies of non-streamed requests, in order. */
+    completed,
+  };
+}
+
 /** A delta carrying only a finish marker, for a stream that emits no text. */
 export function finishOnly(finish = "stop"): unknown {
   return { choices: [{ index: 0, delta: {}, finish_reason: finish }] };

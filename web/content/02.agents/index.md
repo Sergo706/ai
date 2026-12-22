@@ -128,6 +128,10 @@ Separate sampling and execution budgets during tool-decision rounds, independent
     ::::field{name="maxCalls" type="number"}
     Maximum attempted tool calls across all rounds (not per round). Default: `20`.
     ::::
+
+    ::::field{name="context" type="ToolLoopContextOptions"}
+    Stateless mid-turn context budget ([`ToolLoopContextOptions`](/api-reference/tools#toolloopcontextoptions), configured as described in [Context Management](/agents/context-management)). When a tool round would exceed `contextWindow - reserveTokens`, the guard prunes older tool results, optionally folds them into an in-memory rolling summary, and trims as a last resort without touching stored history or traces. Omit to disable.
+    ::::
   :::
 ::
 
@@ -173,6 +177,10 @@ Optional OpenAI chat completion body fields ([`ModelBodyOptions`](/api-reference
     Provider service tier preference.
     ::::
   :::
+::
+
+::note
+When `model.tools.context` is enabled, the loop adds `stream_options: { include_usage: true }` to streamed tool rounds unless `model.body` already declares a `stream_options` key. Set `stream_options: undefined` in `model.body` to omit the field entirely on strict gateways. Read [Usage calibration and stream options](/agents/context-management#usage-calibration-and-stream-options).
 ::
 
 ### `tools` (`ToolOptions<TMeta>`)
@@ -234,6 +242,10 @@ Routes every turn through the durable run system (`runs` table, lease heartbeats
 ### `compaction` (`CompactionOptions`)
 
 Summarizes older messages into a rolling `compacted_summary` once estimated history tokens exceed `tokenThreshold` ([`CompactionOptions`](/agents/compaction)). Requires `conversation`.
+
+::note
+`compaction` handles persisted history across turns. To keep a single long tool loop inside the context window while the turn is still running, configure [`model.tools.context`](/agents/context-management) instead. The two layers are independent and can be enabled together.
+::
 
 ::collapsible{name="CompactionOptions properties"}
   :::field-group
@@ -500,7 +512,7 @@ Information about the user:
 - Other: <JSON array of user.other>
 ```
 
-Only populated fields are included; if `input.user` has no populated fields, nothing is appended. Review [File Attachments](/agents/attachments#understand-what-the-model-receives), [History Compaction](/agents/compaction#exact-prompts-injected-by-compaction), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-budget-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode) for the other prompt blocks injected by `@riavzon/ai`.
+Only populated fields are included; if `input.user` has no populated fields, nothing is appended. Review [File Attachments](/agents/attachments#understand-what-the-model-receives) and [History Compaction](/agents/compaction#exact-prompts-injected-by-compaction) for attachment and stored-summary prompt blocks. See [Context Management](/agents/context-management), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-budget-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode) for in-flight context, tool-loop, and structured-output prompts.
 ::
 
 #### `ChatInput.json` (`JsonOptions<S>`)
@@ -594,6 +606,8 @@ Understanding what happens when a turn hits a token cap, tool budget, or provide
 | Condition | What the runtime does | What your caller receives |
 | --- | --- | --- |
 | **Per-tool `maxCalls` exceeded** | Skips executing the handler and returns a `TOOL_LIMIT_REACHED` JSON error telling the model to answer using what it already has. | The turn continues; the model sees the tool error and produces its answer. |
+| **Per-tool `maxResultTokens` exceeded** | Truncates the serialized result with a head-and-tail marker after `stream.serializeForModel` runs; `toolError()` envelopes stay valid JSON with their code and message. | The model and `onToolResult` receive the capped string, while `tool_end.preview` still follows the tool's streaming policy. |
+| **Mid-turn context budget exceeded (`model.tools.context`)** | Prunes older tool results, optionally folds them into an in-memory rolling summary, then truncates kept results or base history as a last resort. Stored history and traces are untouched. | The guard compacts the prompt toward `contextWindow - reserveTokens`; `onCompact` receives a [`ToolContextCompactionInfo`](/api-reference/tools#toolcontextcompactioninfo) report. Tool schemas and image parts are fixed costs and are not shrunk. |
 | **Global `model.tools.maxCalls` hit mid-round** | Skips remaining calls in that batch and sends `CALL_LIMIT_EXCEEDED` (`"Budget exhausted; this call was not executed."`) for each skipped call. | After the batch, the loop moves straight to the final synthesis call. |
 | **Global `model.tools.maxRounds` or `maxCalls` exhausted** | Appends a trailing `system` synthesis prompt and runs one final answer completion with `tool_choice: "none"`. | Normal streamed `chunk` frames followed by `done` (unless the final call itself hits a limit). |
 | **Token cap (`model.maxTokens` / `finish_reason === "length"`) or stream failure in `executeToolLoop()`** | Logs the underlying failure and catches it inside the streaming loop without exposing provider details. | Yields `{ type: "error", message: "I have gathered some information, but reached my internal processing limit before I could finish analyzing it. Please try asking a more specific question, and I will be happy to help." }`, then `{ type: "done" }`. `ChatTurnResult.error` is set and any active run is marked `"failed"`. |
@@ -657,6 +671,10 @@ Every agent exposes `readonly config: AgentConfig<TMeta>` so you can inspect the
 
   :::card{icon="i-lucide-minimize-2" title="History Compaction" to="/agents/compaction"}
   Keep long transcripts inside token budgets with watermarked rolling summaries and exact prompt control.
+  :::
+
+  :::card{icon="i-lucide-shield" title="Context Management" to="/agents/context-management"}
+  Keep long tool loops inside the context window with stateless pruning, optional rolling summaries, and per-tool result caps.
   :::
 
   :::card{icon="i-lucide-braces" title="Structured Output" to="/agents/structured-output"}

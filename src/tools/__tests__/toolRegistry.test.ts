@@ -284,6 +284,35 @@ describe("buildToolRegistry — cache", () => {
   });
 });
 
+describe("buildToolRegistry — maxResultTokens", () => {
+  it("collects configured result caps per tool", () => {
+    const registry = buildToolRegistry({ userId: "user-1" }, [
+      spec({ name: "capped", maxResultTokens: 1_500 }),
+      spec({ name: "uncapped" }),
+    ]);
+
+    expect(registry.toolMaxResultTokens).toStrictEqual({ capped: 1_500 });
+  });
+
+  it.each([0, -1, 1.5, Number.NaN, Number.MAX_SAFE_INTEGER + 1])(
+    "rejects maxResultTokens=%s",
+    (maxResultTokens) => {
+      expect(() =>
+        buildToolRegistry({ userId: "user-1" }, [spec({ maxResultTokens })]),
+      ).toThrow(
+        new RangeError(
+          'Tool "echo" maxResultTokens must be a positive safe integer.',
+        ),
+      );
+    },
+  );
+
+  it("keeps toolMaxResultTokens empty when no spec caps results", () => {
+    const registry = buildToolRegistry({ userId: "user-1" }, [spec()]);
+    expect(registry.toolMaxResultTokens).toStrictEqual({});
+  });
+});
+
 describe("buildToolRegistry — concurrency and stream policy", () => {
   it("only publishes concurrency for the tools that set it", () => {
     const registry = buildToolRegistry({ userId: "user-1" }, [

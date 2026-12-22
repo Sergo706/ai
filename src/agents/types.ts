@@ -12,6 +12,7 @@ import type { MessageTrace, RunKind } from "../db/schema";
 import type {
   ModelBodyOptions,
   ThinkingEffort,
+  ToolLoopContextOptions,
 } from "../types/ToolExecutionTypes";
 
 /**
@@ -82,6 +83,7 @@ export interface ModelOptions {
      * @default 20
      */
     maxCalls?: number;
+    context?: ToolLoopContextOptions;
   };
   /** Provider reasoning budget, forwarded as `reasoning_effort`. */
   thinkingEffort?: ThinkingEffort;

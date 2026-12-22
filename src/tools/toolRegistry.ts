@@ -139,6 +139,32 @@ export interface ToolSpec<TMeta = unknown> {
    * predicate to prompt only on matching calls.
    */
   onConfirm?: ToolSpecConfirmFn<TMeta>;
+  /**
+   * Optional cap on serialized model-facing tool result size, in estimated tokens.
+   * Applied after `serializeForModel` / JSON serialization, head+tail truncated
+   * with a marker. Omit for no limit.
+   *
+   * MCP policies inherit this automatically via `McpToolPolicy`.
+   */
+  maxResultTokens?: number;
+}
+
+/**
+ * Validate a per-tool serialized result cap.
+ *
+ * @param name - Tool name reported in the error message.
+ * @param maxResultTokens - Configured cap in estimated tokens.
+ * @throws RangeError If the cap is not a positive safe integer.
+ */
+export function validateMaxResultTokens(
+  name: string,
+  maxResultTokens: number,
+): void {
+  if (!Number.isSafeInteger(maxResultTokens) || maxResultTokens <= 0) {
+    throw new RangeError(
+      `Tool "${name}" maxResultTokens must be a positive safe integer.`,
+    );
+  }
 }
 
 /** The resolved tools for one request. */
@@ -151,6 +177,8 @@ export interface ToolRegistry {
   toolStreaming: Readonly<Record<string, ToolStreamPolicy>>;
   /** Per-tool concurrency limits. */
   toolConcurrency: Readonly<Record<string, number>>;
+  /** Per-tool serialized result caps. */
+  toolMaxResultTokens: Readonly<Record<string, number>>;
   /** Tool names the model actually called, filled in during the turn. */
   usedTools: ReadonlySet<string>;
 }
@@ -180,6 +208,7 @@ export function buildToolRegistry<TMeta = unknown>(
   const toolStreaming: Record<string, ToolStreamPolicy> = {};
   const toolConcurrency: Record<string, number> = {};
   const onConfirm = options?.onConfirm;
+  const toolMaxResultTokens: Record<string, number> = {};
 
   for (const spec of specs) {
     let handler = spec.make(ctx);
@@ -240,6 +269,11 @@ export function buildToolRegistry<TMeta = unknown>(
     handlers[spec.name] = trackTool(spec.name, handler, usedTools);
     definitions[spec.name] = spec.definitions;
 
+    if (spec.maxResultTokens !== undefined) {
+      validateMaxResultTokens(spec.name, spec.maxResultTokens);
+      toolMaxResultTokens[spec.name] = spec.maxResultTokens;
+    }
+
     if (spec.stream || spec.maxCalls !== undefined) {
       toolStreaming[spec.name] = {
         ...spec.stream,
@@ -249,5 +283,12 @@ export function buildToolRegistry<TMeta = unknown>(
     if (spec.concurrency !== undefined)
       toolConcurrency[spec.name] = spec.concurrency;
   }
-  return { handlers, definitions, toolStreaming, toolConcurrency, usedTools };
+  return {
+    handlers,
+    definitions,
+    toolStreaming,
+    toolConcurrency,
+    toolMaxResultTokens,
+    usedTools,
+  };
 }

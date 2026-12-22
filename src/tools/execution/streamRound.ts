@@ -25,6 +25,9 @@ export async function streamRound(
   const { client, model, tools, chat, signal, emit, thinkingEffort, body } =
     options;
 
+  const hasExplicitStreamOptions =
+    body !== undefined && "stream_options" in body;
+
   const requestBody = {
     ...body,
     model,
@@ -34,16 +37,29 @@ export async function streamRound(
     tools: availableTools,
     tool_choice: "auto",
     stream: true,
+    ...(tools.context === undefined || hasExplicitStreamOptions
+      ? {}
+      : { stream_options: { include_usage: true } }),
     ...thinkingParams(thinkingEffort),
-  } as unknown as ChatCompletionCreateParamsStreaming;
+  } as unknown as ChatCompletionCreateParamsStreaming & Record<string, unknown>;
+
+  if (requestBody.stream_options === undefined) {
+    delete requestBody.stream_options;
+  }
 
   const stream = await client.chat.completions.create(requestBody, { signal });
 
   let content = "";
   let finishReason: string | null = null;
+  let promptTokens: number | undefined;
   const partials = new Map<number, AssembledCall>();
 
   for await (const chunk of stream) {
+    const usage = (chunk as { usage?: { prompt_tokens?: number } }).usage;
+    if (typeof usage?.prompt_tokens === "number") {
+      promptTokens = usage.prompt_tokens;
+    }
+
     const choice = chunk.choices.find((item) => item.index === 0);
     if (!choice) continue;
 
@@ -76,8 +92,13 @@ export async function streamRound(
       calls: [...partials.entries()]
         .sort(([left], [right]) => left - right)
         .map(([, call]) => call),
+      ...(promptTokens === undefined ? {} : { promptTokens }),
     };
   }
 
-  return { kind: "answer", content };
+  return {
+    kind: "answer",
+    content,
+    ...(promptTokens === undefined ? {} : { promptTokens }),
+  };
 }

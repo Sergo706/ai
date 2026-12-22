@@ -18,3 +18,4 @@ export * from "./imageTypeTob64";
 export * from "./parseAudioFiles";
 export * from "./isTextFile";
 export * from "./toFile";
+export * from "./truncateTextByTokens";

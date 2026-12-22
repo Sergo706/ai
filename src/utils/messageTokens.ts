@@ -1,4 +1,28 @@
-import type { ChatCompletionMessageParam } from "openai/resources";
+import type {
+  ChatCompletionMessageParam,
+  ChatCompletionTool,
+} from "openai/resources";
+
+export const DEFAULT_CHARS_PER_TOKEN = 3.6;
+/** Estimated token cost of one `detail: "high"` image part. */
+export const HIGH_DETAIL_IMAGE_TOKENS = 765;
+const TOOL_DEFINITION_OVERHEAD_TOKENS = 16;
+
+/**
+ * Estimate token cost of tool definitions sent on every round.
+ * Compute once per turn; `availableTools` is immutable inside the loop.
+ */
+export function estimateToolDefinitionsTokens(
+  tools: readonly ChatCompletionTool[],
+  charsPerToken = DEFAULT_CHARS_PER_TOKEN,
+): number {
+  let total = 0;
+  for (const tool of tools) {
+    total += TOOL_DEFINITION_OVERHEAD_TOKENS;
+    total += estimateTextTokens(JSON.stringify(tool), charsPerToken);
+  }
+  return total;
+}
 
 function partText(content: unknown): string {
   if (typeof content === "string") return content;
@@ -18,18 +42,37 @@ function partText(content: unknown): string {
   return "";
 }
 
-function countNonTextParts(content: unknown): number {
+function isHighDetailImagePart(part: unknown): boolean {
+  if (!part || typeof part !== "object" || !("image_url" in part)) {
+    return false;
+  }
+  const imageUrl = (part as { image_url?: unknown }).image_url;
+  if (!imageUrl || typeof imageUrl !== "object") return false;
+  return (imageUrl as { detail?: unknown }).detail === "high";
+}
+
+function nonTextPartChars(
+  content: unknown,
+  nonTextPartTokens: number,
+  charsPerToken: number,
+): number {
   if (!Array.isArray(content)) return 0;
-  return content.filter(
-    (part) => !(part && typeof part === "object" && "text" in part),
-  ).length;
+  let chars = 0;
+  for (const part of content) {
+    if (part && typeof part === "object" && "text" in part) continue;
+    chars += isHighDetailImagePart(part)
+      ? HIGH_DETAIL_IMAGE_TOKENS * charsPerToken
+      : nonTextPartTokens * 3;
+  }
+  return chars;
 }
 
 /**
  * Estimate the token cost of one chat message.
  *
  * Counts text content, tool calls, non-text parts, and the per-message overhead
- * a provider adds.
+ * a provider adds. `image_url` parts with `detail: "high"` use the provider's
+ * high-detail image budget instead of the flat stand-in.
  *
  * @param message - The message to measure.
  * @param MESSAGE_OVERHEAD_TOKENS - Role header and separators per message.
@@ -52,7 +95,11 @@ export function estimateMessageTokens(
   const record = message as unknown as Record<string, unknown>;
 
   let chars = partText(record.content).length;
-  chars += countNonTextParts(record.content) * NON_TEXT_PART_TOKENS * 3;
+  chars += nonTextPartChars(
+    record.content,
+    NON_TEXT_PART_TOKENS,
+    CHARS_PER_TOKEN,
+  );
 
   if (Array.isArray(record.tool_calls)) {
     for (const call of record.tool_calls) {

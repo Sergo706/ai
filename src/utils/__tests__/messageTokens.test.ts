@@ -6,6 +6,7 @@ import {
   estimateMessageTokens,
   estimateMessagesTokens,
   estimateTextTokens,
+  estimateToolDefinitionsTokens,
 } from "~/utils/messageTokens.js";
 
 /**
@@ -60,6 +61,51 @@ describe("estimateMessageTokens", () => {
     expect(estimateMessageTokens(message)).toBe(75);
   });
 
+  it("charges the high-detail budget for a high-detail image part", () => {
+    const message = {
+      role: "user",
+      content: [
+        {
+          type: "image_url",
+          image_url: { url: "https://x/y.png", detail: "high" },
+        },
+      ],
+    } as unknown as ChatCompletionMessageParam;
+
+    // 765 high-detail image tokens, plus 4 message overhead.
+    expect(estimateMessageTokens(message)).toBe(769);
+  });
+
+  it("counts high-detail images alongside text parts", () => {
+    const message = {
+      role: "user",
+      content: [
+        { type: "text", text: "abcd" },
+        {
+          type: "image_url",
+          image_url: { url: "https://x/y.png", detail: "high" },
+        },
+      ],
+    } as unknown as ChatCompletionMessageParam;
+
+    // 4 text chars / 3.6 -> 2 tokens, + 765 high-detail tokens, + 4 overhead.
+    expect(estimateMessageTokens(message)).toBe(771);
+  });
+
+  it("keeps the flat cost when image detail is not high", () => {
+    const message = {
+      role: "user",
+      content: [
+        {
+          type: "image_url",
+          image_url: { url: "https://x/y.png", detail: "low" },
+        },
+      ],
+    } as unknown as ChatCompletionMessageParam;
+
+    expect(estimateMessageTokens(message)).toBe(75);
+  });
+
   it("counts tool calls by name and arguments", () => {
     const message = {
       role: "assistant",
@@ -101,6 +147,43 @@ describe("estimateMessageTokens", () => {
     // The bare string is neither text nor object, so only its own part counts
     // as non-text and the text content is empty.
     expect(estimateMessageTokens(message)).toBe(75);
+  });
+});
+
+describe("estimateToolDefinitionsTokens", () => {
+  const tool = {
+    type: "function" as const,
+    function: {
+      name: "search",
+      description: "Find records",
+      parameters: { type: "object", properties: { q: { type: "string" } } },
+    },
+  };
+
+  it("returns 0 when no tools are advertised", () => {
+    expect(estimateToolDefinitionsTokens([])).toBe(0);
+  });
+
+  it("charges the per-tool overhead plus the serialized definition", () => {
+    const json = JSON.stringify(tool);
+    expect(estimateToolDefinitionsTokens([tool])).toBe(
+      16 + estimateTextTokens(json, 3.6),
+    );
+  });
+
+  it("uses the caller's chars-per-token ratio", () => {
+    const json = JSON.stringify(tool);
+    expect(estimateToolDefinitionsTokens([tool], 1)).toBe(16 + json.length);
+  });
+
+  it("sums every advertised tool", () => {
+    const second = {
+      ...tool,
+      function: { ...tool.function, name: "fetch" },
+    };
+    expect(estimateToolDefinitionsTokens([tool, second], 1)).toBe(
+      32 + JSON.stringify(tool).length + JSON.stringify(second).length,
+    );
   });
 });
 

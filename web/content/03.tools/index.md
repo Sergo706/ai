@@ -23,7 +23,7 @@ When `buildToolRegistry()` builds handlers for a turn, it wraps each tool in a f
 5. **Usage tracking (`trackTool()`):** Adds the tool name to `registry.usedTools` so `toolsUsed` on [`ChatTurnResult`](/api-reference/agents#chatturnresult) records every tool the model called, including cache hits.
 
 ::note
-During normal tool-calling rounds that stay within budget, `@riavzon/ai` adds **no** hidden `system` prompts — only your tool definitions and tool results go to the model, and no built-in tool makes hidden LLM calls. Extra prompts or synthetic tool messages appear only when a per-tool cap ([`limitTool()`](/tools/custom-tools#limits-fallbacks-and-yielded-error-messages)), global loop budget ([`executeToolLoop()`](/tools/tool-loop#injected-prompts-and-budget-messages)), or confirmation check ([`confirmTool()`](/tools/confirmation-policy)) triggers.
+During normal tool-calling rounds that stay within budget, `@riavzon/ai` adds **no** hidden `system` prompts — only your tool definitions and tool results go to the model, and no built-in tool makes hidden LLM calls. Extra prompts or synthetic tool messages appear only when limits trigger, such as a per-tool cap ([`limitTool()`](/tools/custom-tools#limits-fallbacks-and-yielded-error-messages)) or a global loop budget ([`executeToolLoop()`](/tools/tool-loop#injected-prompts-and-budget-messages)). The confirmation check ([`confirmTool()`](/tools/confirmation-policy)) and the stateless [Context Management](/agents/context-management) guard can also add messages.
 ::
 
 ## Combine all three sources in `createAgent()`
@@ -53,6 +53,7 @@ const getInvoice: ToolSpec<AppMeta> = {
   },
   cache: { ttl: 600, scoped: true },
   maxCalls: 3,
+  maxResultTokens: 8_000,
   make:
     (ctx) =>
     async ({ invoiceId }) => ({
@@ -65,7 +66,11 @@ const getInvoice: ToolSpec<AppMeta> = {
 export const agent = await createAgent<AppMeta>({
   model: {
     model: "gpt-4o-mini",
-    tools: { maxRounds: 6, maxCalls: 15 },
+    tools: {
+      maxRounds: 6,
+      maxCalls: 15,
+      context: { contextWindow: 128_000, reserveTokens: 16_000 },
+    },
   },
   systemInstructions:
     "Help users inspect invoices, documents, and external tools.",
@@ -91,6 +96,10 @@ export const agent = await createAgent<AppMeta>({
 ::warning
 Every tool name across `tools.common`, `tools.specs`, and `tools.mcp` must be unique. [`createAgent()`](/agents) validates for collisions at construction time and throws if two sources claim the same tool name.
 ::
+
+## Keep long tool loops inside the context window
+
+Each tool round adds the model's tool calls plus every tool result to the prompt, so a long loop can grow past the model window even when stored history is compacted. Enable `model.tools.context` to run the stateless [Context Management](/agents/context-management) on every round, and set `maxResultTokens` on tools ([Custom Tools](/tools/custom-tools#cap-oversized-tool-results-with-maxresulttokens)) so one large payload cannot dominate a round. Both settings are optional and work in stateless agents and standalone [`executeToolLoop()`](/tools/tool-loop) calls.
 
 ## Explore tool guides
 

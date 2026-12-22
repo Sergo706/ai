@@ -11,6 +11,7 @@ import { saveUserMessage } from "../models/saveMessages";
 import { registerRun, publish } from "../runs/runRegistry";
 import type { RunHandle } from "../runs/types";
 import type { AgentEvent, ToolLoopOptions } from "../types/ToolExecutionTypes";
+import { validateToolLoopContext } from "../tools/execution/turnContext/validateToolLoopContext";
 import { cachedTurn } from "./cachedTurn";
 import {
   assertAttachmentLimits,
@@ -62,6 +63,12 @@ export async function buildAgent<TMeta = unknown>(
   if (config.compaction && !persistsConversation) {
     throw new Error(
       "AgentConfig: `compaction` requires `conversation` with `persist: true`.",
+    );
+  }
+  if (config.model.tools?.context !== undefined) {
+    validateToolLoopContext(
+      config.model.tools.context,
+      config.model.maxTokens ?? DEFAULT_CHAT_MAX_TOKENS,
     );
   }
 
@@ -256,6 +263,9 @@ export async function buildAgent<TMeta = unknown>(
         ...(model.tools?.maxCalls === undefined
           ? {}
           : { maxCalls: model.tools.maxCalls }),
+        ...(model.tools?.context === undefined
+          ? {}
+          : { context: model.tools.context }),
       },
       chat: {
         temperature: model.temperature ?? DEFAULT_CHAT_TEMPERATURE,
@@ -264,6 +274,7 @@ export async function buildAgent<TMeta = unknown>(
       handlers: registry.handlers,
       toolConcurrency: registry.toolConcurrency,
       toolStreaming: registry.toolStreaming,
+      toolMaxResultTokens: registry.toolMaxResultTokens,
       ...(signal === undefined ? {} : { signal }),
       ...(model.thinkingEffort === undefined
         ? {}

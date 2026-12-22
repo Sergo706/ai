@@ -107,6 +107,45 @@ describe("buildAgent — construction validation", () => {
     );
   });
 
+  it("rejects an impossible model.tools.context window at construction", async () => {
+    useStream(streamFake([]));
+    await expect(
+      buildAgent({
+        ...baseConfig(),
+        model: {
+          model: "test-model",
+          maxTokens: 35_000,
+          tools: { context: { contextWindow: 32_000 } },
+        },
+      }),
+    ).rejects.toThrow(
+      new RangeError(
+        "tools.context.reserveTokens (43192) must be smaller than contextWindow (32000).",
+      ),
+    );
+  });
+
+  it("rejects an invalid ToolSpec.maxResultTokens at construction", async () => {
+    useStream(streamFake([]));
+    const spec = {
+      name: "mine",
+      make: () => async () => ({ ok: true }),
+      definitions: {
+        type: "function" as const,
+        function: { name: "mine", description: "", parameters: {} },
+      },
+      maxResultTokens: 0,
+    };
+
+    await expect(
+      buildAgent({ ...baseConfig(), tools: { specs: [spec] } }),
+    ).rejects.toThrow(
+      new RangeError(
+        'Tool "mine" maxResultTokens must be a positive safe integer.',
+      ),
+    );
+  });
+
   it("rejects a duplicate tool name at construction, not on first request", async () => {
     useStream(streamFake([]));
     const spec = {

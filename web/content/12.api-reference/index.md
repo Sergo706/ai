@@ -27,7 +27,7 @@ import {
 | Module                                                | Covers                                                                                         |
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | [Agents](/api-reference/agents)                       | `createAgent()`, turn inputs, turn results, attachment options, and agent configuration types. |
-| [Tools](/api-reference/tools)                         | `executeToolLoop()`, `buildToolRegistry()`, wrappers, built-in tools, URL extraction, schemas. |
+| [Tools](/api-reference/tools)                         | Core tool-loop and registry exports, mid-turn context guard, and schemas. |
 | [MCP](/api-reference/mcp)                             | `createMcpToolset()`, transport configs, auth, progress, elicitation, caching, and health.     |
 | [Streaming & SSE](/api-reference/sse)                 | SSE framing, stream builders, event sinks, tracing, abort control, and low-level chat helpers. |
 | [RAG](/api-reference/rag)                             | `generateEmbedding()`, `generateMatchingEmbedding()`, `prepareScrape()`, adaptive filtering.   |

@@ -2,6 +2,7 @@ import type { ChatCompletionTool } from "openai/resources";
 import { createMcpToolset, type McpToolset } from "../tools/mcp";
 import {
   buildToolRegistry,
+  validateMaxResultTokens,
   type ToolFactoryContext,
   type ToolRegistryOptions,
   type ToolSpec,
@@ -48,6 +49,14 @@ export async function assembleTools<TMeta>(
 
   const seen = new Set<string>();
   for (const spec of specs) {
+    if (spec.maxResultTokens !== undefined) {
+      try {
+        validateMaxResultTokens(spec.name, spec.maxResultTokens);
+      } catch (err) {
+        await mcp?.close();
+        throw err;
+      }
+    }
     if (seen.has(spec.name)) {
       await mcp?.close();
       throw new Error(`Duplicate tool name "${spec.name}" in AgentConfig.`);

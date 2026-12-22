@@ -288,6 +288,8 @@ export type ToolLoopOptions = ToolExecutionDependencies & {
    * real payload so the model can reuse it on later turns.
    */
   onToolResult?: (step: StoredToolStep) => void;
+  /** Per-tool serialized result caps in estimated tokens. */
+  toolMaxResultTokens?: Readonly<Record<string, number>>;
   /** Provider thinking budget. */
   thinkingEffort?: ThinkingEffort;
   /** Sampling and output-shape params spread into every request body. */
@@ -311,8 +313,13 @@ export interface AssembledCall {
 
 /** What one round of the loop decided to do. */
 export type RoundOutcome =
-  | { kind: "answer"; content: string }
-  | { kind: "tools"; content: string; calls: AssembledCall[] };
+  | { kind: "answer"; content: string; promptTokens?: number }
+  | {
+      kind: "tools";
+      content: string;
+      calls: AssembledCall[];
+      promptTokens?: number;
+    };
 
 /** What the tool loop produced. */
 export interface ToolLoopResult {
@@ -322,4 +329,62 @@ export interface ToolLoopResult {
   completedCompletion?: ChatCompletion;
   /** Populated only when `maxRounds`/`maxCalls` was hit, or no tools exist. */
   finalRequest?: ChatCompletionCreateParamsNonStreaming;
+}
+
+/** Tuning for mid-turn rolling summaries when `context.summarize` is enabled. */
+export interface ToolContextSummaryOptions {
+  /** Max output tokens for each mid-turn summary call. Default: 2048. */
+  maxTokens?: number;
+  /** Sampling temperature for the summary call. Default: 0.2. */
+  temperature?: number;
+  /** Optional model override for summarization. Defaults to the loop model. */
+  model?: string;
+}
+
+/** Report emitted through `ToolLoopContextOptions.onCompact`. */
+export interface ToolContextCompactionInfo {
+  round: number;
+  strategy: "prune" | "summarize" | "truncate";
+  tokensBefore: number;
+  tokensAfter: number;
+  effectiveBudget: number;
+  prunedRounds: number;
+  summarizedThroughRound: number | null;
+  droppedHistoryMessages: number;
+  droppedToolRounds: number;
+  truncatedResults: number;
+}
+
+/**
+ * Stateless mid-turn context guard for the tool loop.
+ *
+ * Lives only for one executeToolLoop() run; never writes DB or mutates
+ * options.messages / persisted traces.
+ */
+export interface ToolLoopContextOptions {
+  /** Total model context window (input + completion tokens). Required. */
+  contextWindow: number;
+  /** Headroom for completion + estimator margin. Default: chat.maxTokens + 8192. */
+  reserveTokens?: number;
+  /** Most recent completed tool rounds kept verbatim. Default: 2. */
+  keepRecentRounds?: number;
+  /**
+   * false (default): deterministic observation masking of older tool results.
+   * true | options: model-backed rolling summary of older rounds.
+   */
+  summarize?: boolean | ToolContextSummaryOptions;
+  /** Override chars/token heuristic. Default: DEFAULT_CHARS_PER_TOKEN (3.6). */
+  charsPerToken?: number;
+  /** Fired whenever the guard modifies the active prompt. */
+  onCompact?: (info: ToolContextCompactionInfo) => void;
+}
+
+/** Sampling settings for the rounds that may call tools. */
+export interface Tools {
+  temperature: number;
+  maxTokens: number;
+  maxRounds?: number;
+  maxCalls?: number;
+  /** Stateless mid-turn context budget. Omit to disable. */
+  context?: ToolLoopContextOptions;
 }

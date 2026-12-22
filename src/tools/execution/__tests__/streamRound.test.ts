@@ -276,6 +276,140 @@ describe("streamRound", () => {
     expect(outcome).toEqual({ kind: "answer", content: "" });
   });
 
+  it("captures prompt usage from a trailing usage-only chunk", async () => {
+    const create = vi.fn(async () => {
+      async function* generate() {
+        yield chunk([{ delta: { content: "hello" }, finish_reason: "stop" }]);
+        yield { choices: [], usage: { prompt_tokens: 432 } };
+      }
+      return generate();
+    });
+
+    const outcome = await streamRound(
+      options({ client: { chat: { completions: { create } } } as never }),
+      [{ role: "user", content: "hi" }],
+      [],
+      0,
+    );
+
+    expect(outcome).toStrictEqual({
+      kind: "answer",
+      content: "hello",
+      promptTokens: 432,
+    });
+  });
+
+  it("captures prompt usage on a tool-call round", async () => {
+    const create = vi.fn(async () => {
+      async function* generate() {
+        yield chunk([
+          {
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_a",
+                  function: { name: "search", arguments: "{}" },
+                },
+              ],
+            },
+            finish_reason: "tool_calls",
+          },
+        ]);
+        yield { choices: [], usage: { prompt_tokens: 99 } };
+      }
+      return generate();
+    });
+
+    const outcome = await streamRound(
+      options({ client: { chat: { completions: { create } } } as never }),
+      [{ role: "user", content: "hi" }],
+      [],
+      0,
+    );
+
+    expect(outcome).toStrictEqual({
+      kind: "tools",
+      content: "",
+      calls: [{ id: "call_a", name: "search", arguments: "{}" }],
+      promptTokens: 99,
+    });
+  });
+
+  it("requests include_usage when the mid-turn guard is enabled", async () => {
+    const { client, create } = streamingClient([]);
+    await streamRound(
+      options({
+        client,
+        tools: {
+          temperature: 0.2,
+          maxRounds: 5,
+          maxCalls: 20,
+          context: { contextWindow: 10_000 },
+        } as never,
+      }),
+      [{ role: "user", content: "hi" }],
+      [],
+      0,
+    );
+    const body = create.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body.stream_options).toStrictEqual({ include_usage: true });
+  });
+
+  it("preserves an explicit stream_options from the caller", async () => {
+    const { client, create } = streamingClient([]);
+    await streamRound(
+      options({
+        client,
+        body: { stream_options: { include_usage: false } },
+        tools: {
+          temperature: 0.2,
+          maxRounds: 5,
+          maxCalls: 20,
+          context: { contextWindow: 10_000 },
+        } as never,
+      }),
+      [{ role: "user", content: "hi" }],
+      [],
+      0,
+    );
+    const body = create.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body.stream_options).toStrictEqual({ include_usage: false });
+  });
+
+  it("lets a strict-gateway caller opt out with stream_options: undefined", async () => {
+    const { client, create } = streamingClient([]);
+    await streamRound(
+      options({
+        client,
+        body: { stream_options: undefined },
+        tools: {
+          temperature: 0.2,
+          maxRounds: 5,
+          maxCalls: 20,
+          context: { contextWindow: 10_000 },
+        } as never,
+      }),
+      [{ role: "user", content: "hi" }],
+      [],
+      0,
+    );
+    const body = create.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body).not.toHaveProperty("stream_options");
+  });
+
+  it("does not add stream_options when the guard is disabled", async () => {
+    const { client, create } = streamingClient([]);
+    await streamRound(
+      options({ client }),
+      [{ role: "user", content: "hi" }],
+      [],
+      0,
+    );
+    const body = create.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(body).not.toHaveProperty("stream_options");
+  });
+
   it("propagates an abort that fires while the stream is open", async () => {
     const controller = new AbortController();
     const create = vi.fn(async () => {

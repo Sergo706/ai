@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { parseToolError } from "~~/test/test-utils/tools";
+import { estimateTextTokens } from "~/utils/messageTokens";
+import { truncateTextByTokens } from "~/utils/truncateTextByTokens";
 import type {
   ToolCall,
   ToolExecutionContext,
@@ -287,6 +289,86 @@ describe("executeToolCall — serializeForModel", () => {
       context,
     );
     expect(out).toBe('{"hits":3}');
+  });
+});
+
+describe("executeToolCall — maxResultTokens", () => {
+  it("leaves the serialized result untouched when no cap is set", async () => {
+    const out = await executeToolCall(
+      call("search", "{}"),
+      allowed,
+      undefined,
+      { search: () => "x".repeat(1_000) },
+      context,
+    );
+    expect(out).toBe("x".repeat(1_000));
+  });
+
+  it("truncates with the tool name in the marker and the caller's ratio", async () => {
+    const raw = "x".repeat(1_000);
+    const out = await executeToolCall(
+      call("search", "{}"),
+      allowed,
+      undefined,
+      { search: () => raw },
+      context,
+      undefined,
+      300,
+      1,
+    );
+
+    expect(out).toBe(
+      truncateTextByTokens(raw, 300, {
+        charsPerToken: 1,
+        label: "search",
+      }).text,
+    );
+    expect(out).toContain("[... search truncated ~");
+  });
+
+  it("applies the cap after serializeForModel", async () => {
+    const raw = "r".repeat(1_000);
+    const out = await executeToolCall(
+      call("search", "{}"),
+      allowed,
+      undefined,
+      { search: () => ({ payload: raw }) },
+      context,
+      () => raw,
+      300,
+      1,
+    );
+
+    expect(out).toBe(
+      truncateTextByTokens(raw, 300, {
+        charsPerToken: 1,
+        label: "search",
+      }).text,
+    );
+  });
+
+  it("keeps a capped error envelope valid JSON with the truncation marker", async () => {
+    const out = await executeToolCall(
+      call("search", "{}"),
+      allowed,
+      undefined,
+      {
+        search: () =>
+          JSON.stringify({
+            error: { code: "BIG", message: "m".repeat(1_000) },
+          }),
+      },
+      context,
+      undefined,
+      300,
+      1,
+    );
+
+    expect(parseToolError(out)).toStrictEqual({
+      code: "BIG",
+      message: expect.stringContaining("[... search truncated ~") as unknown,
+    });
+    expect(estimateTextTokens(out, 1)).toBeLessThanOrEqual(300);
   });
 });
 
