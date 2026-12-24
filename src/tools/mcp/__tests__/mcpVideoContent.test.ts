@@ -292,8 +292,7 @@ describeIfMp4("[mcp] live video/mp4 resource transcription", () => {
       expect(libLog.warn).toHaveBeenCalledWith(
         {
           filename: "audio",
-          reason:
-            'Unsupported audio format "audio/mp4" (allowed: audio/wav)',
+          reason: 'Unsupported audio format "audio/mp4" (allowed: audio/wav)',
         },
         "[mcp] Skipped an audio content block",
       );

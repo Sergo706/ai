@@ -64,8 +64,7 @@ function useStream(fake: StreamFake): void {
 
 function userContent(fake: StreamFake): unknown {
   const body = fake.calls[0] as
-    | { messages: { role: string; content: unknown }[] }
-    | undefined;
+    { messages: { role: string; content: unknown }[] } | undefined;
   const user = body?.messages.find((message) => message.role === "user");
   if (!user) throw new Error("The captured call has no user message");
   return user.content;

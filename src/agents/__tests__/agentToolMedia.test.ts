@@ -162,7 +162,6 @@ describe("buildAgent — tool media persistence, replay, and model switching", (
       expect(turn1.text).toBe("Revenue is 99M and chart looks green.");
       expect(turn1.toolsUsed).toEqual(["fetch_report"]);
 
-
       const turn1Round2 = messagesOf(fake.streamed[1]);
       expect(toolPairingViolations(turn1Round2)).toEqual([]);
       const turn1ToolText = toolContent(turn1Round2[3]);
@@ -189,7 +188,6 @@ describe("buildAgent — tool media persistence, replay, and model switching", (
         ],
       });
 
-
       const assistantRow = await db
         .selectFrom("messages")
         .select(["content", "trace"])
@@ -203,7 +201,6 @@ describe("buildAgent — tool media persistence, replay, and model switching", (
         type: "image_url",
         image_url: { url: toDataUri("image/png", PNG_BYTES), detail: "low" },
       });
-
 
       await agent.complete({
         message: "Check the chart again",
@@ -292,7 +289,6 @@ describe("buildAgent — tool media persistence, replay, and model switching", (
         ],
       }),
     );
-
 
     const textOnlyFake = routedFake({
       streams: [
