@@ -1,9 +1,23 @@
 import type { ChatCompletionMessageParam } from "openai/resources";
 import { makeCompactionHandler } from "../chat/compaction";
 import { compactHistory, historyToMessages } from "../chat/compactChat";
-import type { CompactionState, HistoryMessage } from "../types/Compaction";
+import type {
+  CompactionState,
+  HistoryMessage,
+  HistoryReplayOptions,
+} from "../types/Compaction";
 import type { ToolLoopClient } from "../types/ToolExecutionTypes";
 import type { AgentConfig, ModelOptions } from "./types";
+
+function replayOptionsFor(model: ModelOptions): HistoryReplayOptions {
+  const images = model.tools?.media?.images;
+  if (images?.enabled !== true) return {};
+  return {
+    includeToolImages: true,
+    maxToolImagesPerTurn: images.maxImagesPerTurn,
+    imageDetail: images.detail,
+  };
+}
 
 /**
  * Stored history - provider messages.
@@ -23,13 +37,19 @@ export async function buildHistoryMessages(args: {
   model: ModelOptions;
 }): Promise<ChatCompletionMessageParam[]> {
   const { history, state, compaction, conversationId, client, model } = args;
+  const replay = replayOptionsFor(model);
 
   if (compaction === undefined) {
-    return history.flatMap(historyToMessages);
+    return history.flatMap((message) => historyToMessages(message, replay));
   }
 
-  const outcome = await compactHistory(history, state, compaction, (prompt) =>
-    summarise(client, model, compaction, prompt),
+  const outcome = await compactHistory(
+    history,
+    state,
+    compaction,
+    (prompt) => summarise(client, model, compaction, prompt),
+    undefined,
+    replay,
   );
 
   if (conversationId !== undefined && outcome.update.changed) {

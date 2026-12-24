@@ -148,6 +148,10 @@ function isFileInput(value: AttachmentInput): value is FileInput {
   return "source" in value;
 }
 
+function isMp4VideoMime(mimeType: string): boolean {
+  return mimeType.split(";", 1)[0].trim().toLowerCase() === "video/mp4";
+}
+
 /** Infer a plain file's universal input kind from its MIME type. */
 export function toFileInput(value: AttachmentInput): FileInput {
   if (isFileInput(value)) return value;
@@ -155,7 +159,7 @@ export function toFileInput(value: AttachmentInput): FileInput {
   if (value.type.startsWith("image/")) {
     return { type: "image", source: value };
   }
-  if (value.type.startsWith("audio/")) {
+  if (value.type.startsWith("audio/") || isMp4VideoMime(value.type)) {
     return { type: "audio", source: value };
   }
   return { type: "document", source: value };

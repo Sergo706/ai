@@ -266,6 +266,9 @@ export async function buildAgent<TMeta = unknown>(
         ...(model.tools?.context === undefined
           ? {}
           : { context: model.tools.context }),
+        ...(model.tools?.media === undefined
+          ? {}
+          : { media: model.tools.media }),
       },
       chat: {
         temperature: model.temperature ?? DEFAULT_CHAT_TEMPERATURE,

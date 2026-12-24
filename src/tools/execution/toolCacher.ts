@@ -4,6 +4,7 @@ import type {
   ToolExecutionContext,
 } from "../../types/ToolExecutionTypes";
 import { generateHash } from "../../utils/hash";
+import { isToolMediaOutput } from "../toolResult";
 
 function canonicalizeArgs(obj: unknown): string {
   if (obj === null || typeof obj !== "object") return JSON.stringify(obj);
@@ -87,6 +88,8 @@ export function withToolCache(
     }
 
     const result = await handler(args, context);
+
+    if (isToolMediaOutput(result)) return result;
 
     if (!isErrorResult(result)) {
       try {

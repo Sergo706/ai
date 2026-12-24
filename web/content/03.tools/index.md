@@ -101,6 +101,10 @@ Every tool name across `tools.common`, `tools.specs`, and `tools.mcp` must be un
 
 Each tool round adds the model's tool calls plus every tool result to the prompt, so a long loop can grow past the model window even when stored history is compacted. Enable `model.tools.context` to run the stateless [Context Management](/agents/context-management) on every round, and set `maxResultTokens` on tools ([Custom Tools](/tools/custom-tools#cap-oversized-tool-results-with-maxresulttokens)) so one large payload cannot dominate a round. Both settings are optional and work in stateless agents and standalone [`executeToolLoop()`](/tools/tool-loop) calls.
 
+## Return images, documents, audio, and video from tools
+
+Custom tools can return binary files alongside text using [`toolResult()`](/api-reference/tools#toolresult). Enable `model.tools.media` ([`ToolLoopMediaOptions`](/api-reference/tools#toolloopmediaoptions)) to parse tool-returned documents, audio, and MP4 video into text and forward images to vision-capable models. Text-only models stay safe by default because every media branch starts off. Read [Tool Media & Vision](/tools/tool-media) for the full configuration and replay guide.
+
 ## Explore tool guides
 
 ::card-group
@@ -130,6 +134,10 @@ Each tool round adds the model's tool calls plus every tool result to the prompt
 
   :::card{icon="i-lucide-repeat" title="Low-Level Tool Loop" to="/tools/tool-loop"}
   Run the streaming or non-streaming tool loop directly in your own AI client without `createAgent()`.
+  :::
+
+  :::card{icon="i-lucide-image" title="Tool Media & Vision" to="/tools/tool-media"}
+  Return images, PDFs, spreadsheets, audio, and MP4 video with `toolResult()`, and enable vision for tool images with `model.tools.media`.
   :::
 
   :::card{icon="i-lucide-rocket" title="Tool Examples" to="/examples/production-custom-tool"}

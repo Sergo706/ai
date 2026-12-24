@@ -8,6 +8,7 @@ import type {
 } from "openai/resources/chat/completions";
 import { StoredToolStep } from "../db/schema.js";
 import type { WorkflowAgent, WorkflowName } from "./Chat.js";
+import type { ToolLoopMediaOptions } from "./ToolMedia.js";
 import type { WorkflowStage } from "../agentic-loop/types.js";
 
 /** Sampling settings for the final answer call. */
@@ -36,6 +37,8 @@ export interface Tools {
    * @default 20
    */
   maxCalls?: number;
+  /** Binary media handling for tool results. Every branch defaults to off. */
+  media?: ToolLoopMediaOptions;
 }
 
 /** Per-request transport options forwarded to the provider client. */

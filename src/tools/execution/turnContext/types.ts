@@ -2,6 +2,7 @@ import {
   ChatCompletionAssistantMessageParam,
   ChatCompletionMessageParam,
   ChatCompletionToolMessageParam,
+  ChatCompletionUserMessageParam,
 } from "openai/resources";
 import {
   ToolLoopContextOptions,
@@ -24,6 +25,13 @@ export interface ToolRoundRecord {
     /** Provider tool-result message matching one tool call id. */
     message: ChatCompletionToolMessageParam;
   }[];
+  /**
+   * Synthetic user message carrying images produced by this round's tools.
+   *
+   * Pruning an older round drops this message on purpose: the text markers
+   * stay in `toolMessages`, while the image payloads leave the prompt.
+   */
+  mediaMessage?: ChatCompletionUserMessageParam;
 }
 
 /** Ephemeral rolling summary produced during one tool loop. */

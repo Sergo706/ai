@@ -132,6 +132,10 @@ Separate sampling and execution budgets during tool-decision rounds, independent
     ::::field{name="context" type="ToolLoopContextOptions"}
     Stateless mid-turn context budget ([`ToolLoopContextOptions`](/api-reference/tools#toolloopcontextoptions), configured as described in [Context Management](/agents/context-management)). When a tool round would exceed `contextWindow - reserveTokens`, the guard prunes older tool results, optionally folds them into an in-memory rolling summary, and trims as a last resort without touching stored history or traces. Omit to disable.
     ::::
+
+    ::::field{name="media" type="ToolLoopMediaOptions"}
+    Binary media handling for tool results ([`ToolLoopMediaOptions`](/api-reference/tools#toolloopmediaoptions), detailed in [Tool Media & Vision](/tools/tool-media)). The `audio` branch handles audio clips and MP4 video. Every branch (`images`, `documents`, and `audio`) defaults to off so text-only models never receive `image_url` payloads unless you opt in.
+    ::::
   :::
 ::
 
@@ -301,7 +305,7 @@ Checks recent stored exchanges by cosine similarity and reuses a near-identical 
 
 ### `attachments` (`AttachmentOptions`)
 
-Per-parser configuration ([`AttachmentOptions`](/agents/attachments)) for files passed in `input.files`. Documents and text files become `<file>` text parts, images become real `image_url` parts, and audio becomes a `<video_transcript>` text part. Global limits apply to every parser unless that parser overrides them, and each parser is a discriminated union on `enabled`.
+Per-parser configuration ([`AttachmentOptions`](/agents/attachments)) for files passed in `input.files`. Documents and text files become `<file>` text parts, images become real `image_url` parts, and audio and MP4 video become a `<video_transcript>` text part. Global limits apply to every parser unless that parser overrides them, and each parser is a discriminated union on `enabled`.
 
 ::collapsible{name="AttachmentOptions properties"}
   :::field-group
@@ -314,7 +318,7 @@ Per-parser configuration ([`AttachmentOptions`](/agents/attachments)) for files 
     ::::
 
     ::::field{name="audio" type="AudioAttachmentOptions"}
-    [`AudioAttachmentOptions`](/api-reference/agents#audioattachmentoptions) config. Pass `{ enabled: false }` to skip audio inputs with a warning. Enabled fields follow [`EnabledAudioAttachmentOptions`](/api-reference/agents#enabledaudioattachmentoptions). Audio is skipped when whisper.cpp is not configured; the turn never throws for it.
+    [`AudioAttachmentOptions`](/api-reference/agents#audioattachmentoptions) config for audio clips and MP4 video. Pass `{ enabled: false }` to skip audio and video inputs with a warning. Enabled fields follow [`EnabledAudioAttachmentOptions`](/api-reference/agents#enabledaudioattachmentoptions). Audio and video are skipped when whisper.cpp is not configured, and M4A/MP4 files are also skipped when `extractor.ffmpegBin` is missing; the turn never throws for it.
     ::::
 
     ::::field{name="maxFiles" type="number"}
@@ -459,7 +463,7 @@ Every call to `agent.chat()` or `agent.complete()` accepts these request-scoped 
     ::::
 
     ::::field{name="model" type="Partial<Omit<ModelOptions, 'request'>>"}
-    Per-turn [`ModelOptions`](/api-reference/agents#modeloptions) overrides (`request` remains agent-wide).
+    Per-turn [`ModelOptions`](/api-reference/agents#modeloptions) overrides (`request` remains agent-wide). Per-turn `input.model.tools` replaces matching agent-level groups. Passing `input.model.tools.media` replaces `model.tools.media` for that turn, so include every media branch you want to keep. This makes it straightforward to turn vision off when switching a conversation to a text-only model.
     ::::
 
     ::::field{name="meta" type="Partial<TMeta>"}
@@ -512,7 +516,7 @@ Information about the user:
 - Other: <JSON array of user.other>
 ```
 
-Only populated fields are included; if `input.user` has no populated fields, nothing is appended. Review [File Attachments](/agents/attachments#understand-what-the-model-receives) and [History Compaction](/agents/compaction#exact-prompts-injected-by-compaction) for attachment and stored-summary prompt blocks. See [Context Management](/agents/context-management), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-budget-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode) for in-flight context, tool-loop, and structured-output prompts.
+Only populated fields are included; if `input.user` has no populated fields, nothing is appended. Review [File Attachments](/agents/attachments#understand-what-the-model-receives) and [History Compaction](/agents/compaction#exact-prompts-injected-by-compaction) for attachment and stored-summary prompt blocks. Read [Context Management](/agents/context-management), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-budget-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode) for in-flight context, tool-loop, and structured-output prompts.
 ::
 
 #### `ChatInput.json` (`JsonOptions<S>`)
@@ -606,7 +610,8 @@ Understanding what happens when a turn hits a token cap, tool budget, or provide
 | Condition | What the runtime does | What your caller receives |
 | --- | --- | --- |
 | **Per-tool `maxCalls` exceeded** | Skips executing the handler and returns a `TOOL_LIMIT_REACHED` JSON error telling the model to answer using what it already has. | The turn continues; the model sees the tool error and produces its answer. |
-| **Per-tool `maxResultTokens` exceeded** | Truncates the serialized result with a head-and-tail marker after `stream.serializeForModel` runs; `toolError()` envelopes stay valid JSON with their code and message. | The model and `onToolResult` receive the capped string, while `tool_end.preview` still follows the tool's streaming policy. |
+| **Per-tool `maxResultTokens` exceeded** | Truncates the serialized result with a head-and-tail marker after `stream.serializeForModel` runs; for [`toolResult()`](/api-reference/tools#toolresult) outputs, enforces the combined cap across handler text and text attachment parts while leaving `image_url` parts untouched; `toolError()` envelopes stay valid JSON with their code and message. | The model and `onToolResult` receive the capped payload, while `tool_end.preview` still follows the tool's streaming policy. |
+| **Tool image caps exceeded (`maxImagesPerRound` / `maxImagesPerTurn`)** | Keeps at most `maxImagesPerRound` images (default `4`) in one round's follow-up `user` message and at most `maxImagesPerTurn` images (default `8`) forwarded and persisted across the whole turn. | Extra images are omitted from vision delivery and `StoredToolStep.parts`, while their `<image ... />` text markers remain in the `role: "tool"` reply. |
 | **Mid-turn context budget exceeded (`model.tools.context`)** | Prunes older tool results, optionally folds them into an in-memory rolling summary, then truncates kept results or base history as a last resort. Stored history and traces are untouched. | The guard compacts the prompt toward `contextWindow - reserveTokens`; `onCompact` receives a [`ToolContextCompactionInfo`](/api-reference/tools#toolcontextcompactioninfo) report. Tool schemas and image parts are fixed costs and are not shrunk. |
 | **Global `model.tools.maxCalls` hit mid-round** | Skips remaining calls in that batch and sends `CALL_LIMIT_EXCEEDED` (`"Budget exhausted; this call was not executed."`) for each skipped call. | After the batch, the loop moves straight to the final synthesis call. |
 | **Global `model.tools.maxRounds` or `maxCalls` exhausted** | Appends a trailing `system` synthesis prompt and runs one final answer completion with `tool_choice: "none"`. | Normal streamed `chunk` frames followed by `done` (unless the final call itself hits a limit). |
@@ -682,7 +687,7 @@ Every agent exposes `readonly config: AgentConfig<TMeta>` so you can inspect the
   :::
 
   :::card{icon="i-lucide-paperclip" title="File Attachments" to="/agents/attachments"}
-  Attach documents, images, and audio, configure each parser, and control what the model receives and stores.
+  Attach documents, images, audio, and MP4 video, configure each parser, and control what the model receives and stores.
   :::
 
   :::card{icon="i-lucide-gauge" title="Semantic Caching" to="/agents/semantic-caching"}

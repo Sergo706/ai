@@ -3,7 +3,11 @@ import type { ChatCompletionFunctionTool } from "openai/resources/chat/completio
 import type { Logger } from "../../config/configSchema";
 import { toolError } from "../execution/protocol";
 import type { ToolSpec } from "../toolRegistry";
-import { contentToText, resolveContentParsers } from "./contentParser";
+import {
+  contentToText,
+  contentToToolResult,
+  resolveContentParsers,
+} from "./contentParser";
 import {
   cacheableRequestOptionsFor,
   requestOptionsFor,
@@ -93,13 +97,8 @@ export async function readServerTools(
               },
             );
 
-            const text = await contentToText(
-              result.content,
-              result.isError === true ? null : parsers,
-              log,
-            );
-
             if (result.isError === true) {
+              const text = await contentToText(result.content, null, log);
               return toolError(
                 "MCP_TOOL_ERROR",
                 text === "" ? "The MCP tool reported an error." : text,
@@ -109,9 +108,11 @@ export async function readServerTools(
             const hasNonTextContent = result.content.some(
               (block) => block.type !== "text",
             );
-            return result.structuredContent === undefined || hasNonTextContent
-              ? text
-              : result.structuredContent;
+
+            if (result.structuredContent !== undefined && !hasNonTextContent) {
+              return result.structuredContent;
+            }
+            return await contentToToolResult(result.content, parsers, log);
           } catch (err: unknown) {
             return toolError(
               "MCP_CALL_FAILED",

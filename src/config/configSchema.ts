@@ -138,6 +138,7 @@ export const configSchema = z.object({
   extractor: z
     .object({
       ytDlpBin: z.string().optional(),
+      ffmpegBin: z.string().optional(),
       whisperCppBin: z.string().optional(),
       whisperCppModelPath: z.string().optional(),
       whisperCppModelVadPath: z.string().optional(),

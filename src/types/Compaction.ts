@@ -1,6 +1,6 @@
 import type { ChatCompletionMessageParam } from "openai/resources";
 import type { MessageTrace } from "../db/schema";
-import type { ParsedFilePart } from "./MessageContent";
+import type { ImageDetail, ParsedFilePart } from "./MessageContent";
 
 /** Thresholds that decide when old messages are folded into a summary. */
 export interface Compaction {
@@ -70,4 +70,13 @@ export interface CompactionOutcome {
   estimatedTokens: number;
   /** State to persist. `changed` is `false` when nothing was folded. */
   update: CompactionUpdate;
+}
+
+export interface HistoryReplayOptions {
+  /** Replay stored tool images as a synthetic user message. Default `false`. */
+  includeToolImages?: boolean;
+  /** Maximum tool images replayed per assistant turn. Default `8`. */
+  maxToolImagesPerTurn?: number;
+  /** Image detail override for replayed images. */
+  imageDetail?: ImageDetail;
 }

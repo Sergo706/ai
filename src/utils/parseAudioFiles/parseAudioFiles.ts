@@ -6,6 +6,10 @@ import { basename, join } from "node:path";
 import { chunkProcess } from "@riavzon/utils";
 import { getConfiguration } from "~~/src/config";
 import { WhisperCliRunner } from "./whisper-cli";
+import {
+  extractMp4AudioToWav,
+  isFfmpegConfigured,
+} from "./extractMp4AudioToWav";
 
 export interface AudioError {
   filename: string;
@@ -473,12 +477,35 @@ export async function parseAudioFiles(
         };
       }
       const mimeType = detectedMime as AllowedAudioMime;
+      if (mimeType === "audio/mp4" && !isFfmpegConfigured()) {
+        getConfiguration().logger.warn(
+          { filename: rawName },
+          "ffmpeg is not configured; skipping MP4/M4A file",
+        );
+        return {};
+      }
       const ext = AUDIO_MIME_EXT[mimeType];
       const safeName = sanitizeFilename(rawName, index, ext);
       const filePath = join(targetDir, safeName);
       await writeFile(filePath, buffer);
 
-      const result = await whisper.transcribe(filePath, isLongAudioFile);
+      let convertedWavPath: string | undefined;
+      let result: Awaited<ReturnType<WhisperCliRunner["transcribe"]>>;
+      try {
+        let transcribePath = filePath;
+        if (mimeType === "audio/mp4") {
+          convertedWavPath = `${filePath}.wav`;
+          transcribePath = await extractMp4AudioToWav(
+            filePath,
+            convertedWavPath,
+          );
+        }
+        result = await whisper.transcribe(transcribePath, isLongAudioFile);
+      } finally {
+        if (convertedWavPath !== undefined) {
+          await rm(convertedWavPath, { force: true }).catch(() => undefined);
+        }
+      }
 
       return {
         result: {

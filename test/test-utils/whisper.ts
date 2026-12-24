@@ -21,6 +21,8 @@ export const WHISPER_VAD_MODEL =
   process.env.WHISPER_CPP_VAD_MODEL_PATH ??
   "/home/sergio/test/whisper.cpp/models/ggml-silero-v6.2.0.bin";
 
+export const FFMPEG_BIN = process.env.FFMPEG_BIN ?? "/usr/bin/ffmpeg";
+
 const ciValue = process.env.CI;
 const isCi =
   ciValue !== undefined &&
@@ -34,6 +36,9 @@ export const whisperAvailable =
   existsSync(WHISPER_MODEL) &&
   existsSync(WHISPER_VAD_MODEL);
 
+export const ffmpegAvailable = !isCi && existsSync(FFMPEG_BIN);
+export const mp4Available = whisperAvailable && ffmpegAvailable;
+
 type DescribeFn = (name: string, fn: () => void) => void;
 type ItFn = (name: string, fn: () => void | Promise<void>) => void;
 
@@ -42,6 +47,18 @@ export const describeIfWhisper: DescribeFn = whisperAvailable
   : describe.skip;
 
 export const itIfWhisper: ItFn = whisperAvailable ? it : it.skip;
+
+export const describeIfFfmpeg: DescribeFn = ffmpegAvailable
+  ? describe
+  : describe.skip;
+
+export const itIfFfmpeg: ItFn = ffmpegAvailable ? it : it.skip;
+
+export const describeIfMp4: DescribeFn = mp4Available
+  ? describe
+  : describe.skip;
+
+export const itIfMp4: ItFn = mp4Available ? it : it.skip;
 export interface WhisperConfigState {
   bin?: string;
   modelPath?: string;
@@ -91,6 +108,39 @@ export function clearWhisperConfig(): void {
   delete extractor.whisperCppModelVadPath;
 }
 
+export interface FfmpegConfigState {
+  bin?: string;
+}
+
+export function readFfmpegConfig(): FfmpegConfigState {
+  const extractor = getConfiguration().extractor;
+  return { bin: extractor?.ffmpegBin };
+}
+
+export function restoreFfmpegConfig(state: FfmpegConfigState): void {
+  const extractor = getConfiguration().extractor;
+  if (!extractor) return;
+
+  if (state.bin === undefined) delete extractor.ffmpegBin;
+  else extractor.ffmpegBin = state.bin;
+}
+
+export function installFfmpegConfig(): void {
+  const extractor = getConfiguration().extractor;
+  if (!extractor) {
+    throw new Error("The test configuration has no extractor section.");
+  }
+
+  extractor.ffmpegBin = FFMPEG_BIN;
+}
+
+export function clearFfmpegConfig(): void {
+  const extractor = getConfiguration().extractor;
+  if (!extractor) return;
+
+  delete extractor.ffmpegBin;
+}
+
 const speechCache = new Map<string, Buffer>();
 
 export async function makeSpeechWav(text: string): Promise<Buffer> {
@@ -102,7 +152,7 @@ export async function makeSpeechWav(text: string): Promise<Buffer> {
 
   try {
     await execFileAsync(
-      "ffmpeg",
+      FFMPEG_BIN,
       [
         "-hide_banner",
         "-loglevel",
@@ -124,6 +174,54 @@ export async function makeSpeechWav(text: string): Promise<Buffer> {
 
     const bytes = await readFile(out);
     speechCache.set(text, bytes);
+    return bytes;
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+const mp4SpeechCache = new Map<string, Buffer>();
+
+export async function makeSpeechMp4(text: string): Promise<Buffer> {
+  const cached = mp4SpeechCache.get(text);
+  if (cached) return cached;
+
+  const dir = await mkdtemp(join(tmpdir(), "ai-speech-mp4-"));
+  const out = join(dir, "speech.mp4");
+
+  try {
+    await execFileAsync(
+      FFMPEG_BIN,
+      [
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "lavfi",
+        "-i",
+        "color=c=black:s=64x64:r=5",
+        "-f",
+        "lavfi",
+        "-i",
+        `flite=text='${text}':voice=slt`,
+        "-shortest",
+        "-c:v",
+        "mpeg4",
+        "-c:a",
+        "aac",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        "-movflags",
+        "+faststart",
+        out,
+      ],
+      { timeout: 30_000 },
+    );
+
+    const bytes = await readFile(out);
+    mp4SpeechCache.set(text, bytes);
     return bytes;
   } finally {
     await rm(dir, { recursive: true, force: true });

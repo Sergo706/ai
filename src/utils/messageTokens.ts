@@ -167,3 +167,20 @@ export function estimateTextTokens(
 ): number {
   return Math.ceil(text.length / CHARS_PER_TOKEN_ESTIMATE);
 }
+
+/**
+ * Estimated token cost of one non-text content part.
+ *
+ * Uses the same split as `estimateMessageTokens`: high-detail images use
+ * `HIGH_DETAIL_IMAGE_TOKENS`; other parts use the flat stand-in.
+ */
+export function estimateNonTextPartTokens(
+  part: unknown,
+  charsPerToken = DEFAULT_CHARS_PER_TOKEN,
+  nonTextPartTokens = 85,
+): number {
+  const chars = isHighDetailImagePart(part)
+    ? HIGH_DETAIL_IMAGE_TOKENS * charsPerToken
+    : nonTextPartTokens * 3;
+  return Math.ceil(chars / charsPerToken);
+}

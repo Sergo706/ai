@@ -1,5 +1,7 @@
 export * from "./execution";
 export * from "./mcp";
+export * from "./toolResult";
+export * from "./toolMedia";
 export * from "./toolRegistry";
 export * from "./toolWrappers";
 export * from "./common-tools-handlers";

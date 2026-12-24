@@ -4,12 +4,18 @@ import {
   createMcpToolset,
   type McpContentParserOptions,
 } from "~/tools/mcp/index.js";
+import { isToolMediaOutput, type ToolMediaOutput } from "~/tools/toolResult.js";
 import { libLog } from "~~/test/test-utils/logger.js";
 import {
   type McpServerHandle,
   startMcpServer,
 } from "~~/test/test-utils/mcpServer.js";
-import { PNG_BYTES, makePdf, makeXlsx } from "~~/test/test-utils/media.js";
+import {
+  PNG_BYTES,
+  makePdf,
+  makeXlsx,
+  toDataUri,
+} from "~~/test/test-utils/media.js";
 import {
   clearWhisperConfig,
   describeIfWhisper,
@@ -49,10 +55,16 @@ function resource(
   };
 }
 
+function expectMediaOutput(value: unknown): ToolMediaOutput {
+  expect(isToolMediaOutput(value)).toBe(true);
+  return value as ToolMediaOutput;
+}
+
 async function callTool(
   content: readonly Record<string, unknown>[],
   contentParsers?: McpContentParserOptions,
   structured?: unknown,
+  isError?: boolean,
 ): Promise<unknown> {
   const server = track(
     await startMcpServer({
@@ -61,6 +73,7 @@ async function callTool(
           name: "tool",
           content,
           ...(structured === undefined ? {} : { structured }),
+          ...(isError === undefined ? {} : { isError }),
         },
       ],
     }),
@@ -80,23 +93,46 @@ async function callTool(
 }
 
 describe("[mcp] binary content blocks", () => {
-  it("renders an image block as a marker with the detected type and size", async () => {
-    const output = await callTool([
-      { type: "text", text: "chart follows" },
-      { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/png" },
-    ]);
-
-    expect(output).toBe(
-      'chart follows\n<image mimeType="image/png" bytes="70" />',
+  it("returns a ToolMediaOutput with text content, image marker, and image_url part", async () => {
+    const output = expectMediaOutput(
+      await callTool([
+        { type: "text", text: "chart follows" },
+        { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/png" },
+      ]),
     );
+
+    expect(output.content).toBe("chart follows");
+    expect(output.files).toBeUndefined();
+    expect(output.parts).toStrictEqual([
+      { type: "text", text: '<image mimeType="image/png" bytes="70" />' },
+      {
+        type: "image_url",
+        image_url: {
+          url: toDataUri("image/png", PNG_BYTES),
+          detail: "auto",
+        },
+      },
+    ]);
   });
 
   it("detects the real image type instead of trusting the declared MIME type", async () => {
-    const output = await callTool([
-      { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/jpeg" },
-    ]);
+    const output = expectMediaOutput(
+      await callTool([
+        { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/jpeg" },
+      ]),
+    );
 
-    expect(output).toBe('<image mimeType="image/png" bytes="70" />');
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      { type: "text", text: '<image mimeType="image/png" bytes="70" />' },
+      {
+        type: "image_url",
+        image_url: {
+          url: toDataUri("image/png", PNG_BYTES),
+          detail: "auto",
+        },
+      },
+    ]);
   });
 
   it("skips image bytes that are not an image and warns", async () => {
@@ -105,6 +141,7 @@ describe("[mcp] binary content blocks", () => {
       { type: "image", data: toBase64("not an image"), mimeType: "image/png" },
     ]);
 
+    expect(isToolMediaOutput(output)).toBe(false);
     expect(output).toBe("kept");
     expect(libLog.warn).toHaveBeenCalledWith(
       {
@@ -121,6 +158,7 @@ describe("[mcp] binary content blocks", () => {
       { images: { enabled: true, allowedMimes: ["image/gif"] } },
     );
 
+    expect(isToolMediaOutput(output)).toBe(false);
     expect(output).toBe("");
     expect(libLog.warn).toHaveBeenCalledWith(
       {
@@ -132,54 +170,86 @@ describe("[mcp] binary content blocks", () => {
     );
   });
 
-  it("parses a text resource blob into a file tag", async () => {
-    const output = await callTool([
-      resource("file:///docs/notes.txt", "text/plain", "hello from blob"),
-    ]);
+  it("parses a text resource blob into a file text part", async () => {
+    const output = expectMediaOutput(
+      await callTool([
+        resource("file:///docs/notes.txt", "text/plain", "hello from blob"),
+      ]),
+    );
 
-    expect(output).toBe('<file name="notes.txt">\nhello from blob\n</file>');
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<file name="notes.txt">\nhello from blob\n</file>',
+      },
+    ]);
   });
 
   it("decodes a percent-encoded resource name and escapes it in the tag", async () => {
-    const output = await callTool([
-      resource("file:///docs/a%26b%22.txt", "text/plain", "body"),
-    ]);
-
-    expect(output).toBe('<file name="a&amp;b&quot;.txt">\nbody\n</file>');
-  });
-
-  it("converts a CSV resource blob to a markdown table", async () => {
-    const output = await callTool([
-      resource("file:///data/rows.csv", "text/csv", "name,age\nalice,30\n"),
-    ]);
-
-    expect(output).toBe(
-      '<file name="rows.csv">\n| name | age |\n| --- | --- |\n| alice | 30 |\n\n</file>',
+    const output = expectMediaOutput(
+      await callTool([
+        resource("file:///docs/a%26b%22.txt", "text/plain", "body"),
+      ]),
     );
+
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<file name="a&amp;b&quot;.txt">\nbody\n</file>',
+      },
+    ]);
   });
 
-  it("renders an XLSX resource blob as a markdown table", async () => {
+  it("converts a CSV resource blob to a markdown table part", async () => {
+    const output = expectMediaOutput(
+      await callTool([
+        resource("file:///data/rows.csv", "text/csv", "name,age\nalice,30\n"),
+      ]),
+    );
+
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<file name="rows.csv">\n| name | age |\n| --- | --- |\n| alice | 30 |\n\n</file>',
+      },
+    ]);
+  });
+
+  it("renders an XLSX resource blob as a markdown table part", async () => {
     const bytes = await makeXlsx([
       ["name", "age"],
       ["alice", 30],
     ]);
 
-    const output = await callTool([
-      resource("file:///data/rows.xlsx", XLSX_MIME, bytes),
-    ]);
-
-    expect(output).toBe(
-      '<file name="rows.xlsx">\n| name | age |\n| --- | --- |\n| alice | 30 |\n\n</file>',
+    const output = expectMediaOutput(
+      await callTool([resource("file:///data/rows.xlsx", XLSX_MIME, bytes)]),
     );
+
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<file name="rows.xlsx">\n| name | age |\n| --- | --- |\n| alice | 30 |\n\n</file>',
+      },
+    ]);
   });
 
-  it("extracts a PDF resource blob", async () => {
+  it("extracts a PDF resource blob into a file text part", async () => {
     const pdf = await makePdf(["Page one body"]);
-    const output = await callTool([
-      resource("file:///docs/report.pdf", "application/pdf", pdf),
-    ]);
+    const output = expectMediaOutput(
+      await callTool([
+        resource("file:///docs/report.pdf", "application/pdf", pdf),
+      ]),
+    );
 
-    const text = String(output);
+    expect(output.content).toBe("");
+    expect(output.parts).toHaveLength(1);
+    const part = output.parts?.[0];
+    expect(part?.type).toBe("text");
+    const text = part?.type === "text" ? part.text : "";
     expect(text.startsWith('<file name="report.pdf">\n## PDF Metadata\n')).toBe(
       true,
     );
@@ -194,9 +264,21 @@ describe("[mcp] binary content blocks", () => {
       data: toBase64(PNG_BYTES),
       mimeType: "image/png",
     };
-    const output = await callTool([image], undefined, { content: [image] });
+    const output = expectMediaOutput(
+      await callTool([image], undefined, { content: [image] }),
+    );
 
-    expect(output).toBe('<image mimeType="image/png" bytes="70" />');
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      { type: "text", text: '<image mimeType="image/png" bytes="70" />' },
+      {
+        type: "image_url",
+        image_url: {
+          url: toDataUri("image/png", PNG_BYTES),
+          detail: "auto",
+        },
+      },
+    ]);
   });
 
   it("parses a resource blob even when the server mirrors it in structuredContent", async () => {
@@ -205,11 +287,19 @@ describe("[mcp] binary content blocks", () => {
       "text/plain",
       "hello from blob",
     );
-    const output = await callTool([blob], undefined, {
-      content: [blob.resource],
-    });
+    const output = expectMediaOutput(
+      await callTool([blob], undefined, {
+        content: [blob.resource],
+      }),
+    );
 
-    expect(output).toBe('<file name="notes.txt">\nhello from blob\n</file>');
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<file name="notes.txt">\nhello from blob\n</file>',
+      },
+    ]);
   });
 
   it("keeps text structuredContent in preference to the text block", async () => {
@@ -219,6 +309,7 @@ describe("[mcp] binary content blocks", () => {
       { content: "preferred" },
     );
 
+    expect(isToolMediaOutput(output)).toBe(false);
     expect(output).toEqual({ content: "preferred" });
   });
 
@@ -234,27 +325,55 @@ describe("[mcp] binary content blocks", () => {
       },
     ]);
 
+    expect(isToolMediaOutput(output)).toBe(false);
     expect(output).toBe("inline text");
     expect(libLog.warn).not.toHaveBeenCalled();
   });
 
   it("parses a document type that the per-parser config adds", async () => {
-    const output = await callTool(
-      [resource("file:///data/reply.json", "application/json", '{"ok":true}')],
-      { documents: { enabled: true, mimeTypes: ["application/json"] } },
+    const output = expectMediaOutput(
+      await callTool(
+        [
+          resource(
+            "file:///data/reply.json",
+            "application/json",
+            '{"ok":true}',
+          ),
+        ],
+        { documents: { enabled: true, mimeTypes: ["application/json"] } },
+      ),
     );
 
-    expect(output).toBe('<file name="reply.json">\n{"ok":true}\n</file>');
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<file name="reply.json">\n{"ok":true}\n</file>',
+      },
+    ]);
   });
 
   it("routes an image resource blob through the image parser with its name", async () => {
-    const output = await callTool([
-      resource("file:///charts/chart.png", "image/png", PNG_BYTES),
-    ]);
-
-    expect(output).toBe(
-      '<image name="chart.png" mimeType="image/png" bytes="70" />',
+    const output = expectMediaOutput(
+      await callTool([
+        resource("file:///charts/chart.png", "image/png", PNG_BYTES),
+      ]),
     );
+
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<image name="chart.png" mimeType="image/png" bytes="70" />',
+      },
+      {
+        type: "image_url",
+        image_url: {
+          url: toDataUri("image/png", PNG_BYTES),
+          detail: "auto",
+        },
+      },
+    ]);
   });
 
   it("skips an unparseable resource blob and warns instead of failing the call", async () => {
@@ -264,6 +383,7 @@ describe("[mcp] binary content blocks", () => {
       { type: "text", text: "after" },
     ]);
 
+    expect(isToolMediaOutput(output)).toBe(false);
     expect(output).toBe("before\nafter");
     expect(libLog.warn).toHaveBeenCalledWith(
       {
@@ -286,21 +406,107 @@ describe("[mcp] binary content blocks", () => {
       { enabled: false },
     );
 
+    expect(isToolMediaOutput(output)).toBe(false);
     expect(output).toBe("kept");
     expect(libLog.warn).not.toHaveBeenCalled();
   });
 
   it("disables one parser without touching the others", async () => {
-    const output = await callTool(
-      [
-        { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/png" },
-        resource("file:///docs/notes.txt", "text/plain", "hello"),
-      ],
-      { images: { enabled: false } },
+    const output = expectMediaOutput(
+      await callTool(
+        [
+          { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/png" },
+          resource("file:///docs/notes.txt", "text/plain", "hello"),
+        ],
+        { images: { enabled: false } },
+      ),
     );
 
-    expect(output).toBe('<file name="notes.txt">\nhello\n</file>');
+    expect(output.content).toBe("");
+    expect(output.parts).toStrictEqual([
+      {
+        type: "text",
+        text: '<file name="notes.txt">\nhello\n</file>',
+      },
+    ]);
     expect(libLog.warn).not.toHaveBeenCalled();
+  });
+
+  it("keeps resource_link text in content alongside parsed binary parts", async () => {
+    const output = expectMediaOutput(
+      await callTool([
+        {
+          type: "resource_link",
+          uri: "file:///docs/spec.md",
+          name: "Spec",
+          description: "API specification",
+        },
+        { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/png" },
+      ]),
+    );
+
+    expect(output.content).toBe("Spec file:///docs/spec.md: API specification");
+    expect(output.parts).toStrictEqual([
+      { type: "text", text: '<image mimeType="image/png" bytes="70" />' },
+      {
+        type: "image_url",
+        image_url: {
+          url: toDataUri("image/png", PNG_BYTES),
+          detail: "auto",
+        },
+      },
+    ]);
+  });
+
+  it("keeps error tool responses on the text-only error envelope path without parsing binaries", async () => {
+    const output = await callTool(
+      [
+        { type: "text", text: "capture failed" },
+        { type: "image", data: toBase64(PNG_BYTES), mimeType: "image/png" },
+      ],
+      undefined,
+      undefined,
+      true,
+    );
+
+    expect(isToolMediaOutput(output)).toBe(false);
+    expect(JSON.parse(String(output))).toStrictEqual({
+      error: { code: "MCP_TOOL_ERROR", message: "capture failed" },
+    });
+  });
+
+  it("keeps readResource flattened to plain text even for image and document blobs", async () => {
+    const server = track(
+      await startMcpServer({
+        tools: [],
+        resources: [
+          {
+            uri: "file:///charts/frame.png",
+            name: "frame.png",
+            mimeType: "image/png",
+          },
+        ],
+        resourceContents: {
+          "file:///charts/frame.png": [
+            {
+              uri: "file:///charts/frame.png",
+              mimeType: "image/png",
+              blob: toBase64(PNG_BYTES),
+            },
+          ],
+        },
+      }),
+    );
+    const toolset = await createMcpToolset([{ url: server.url }]);
+
+    try {
+      const res = await toolset.readResource("file:///charts/frame.png");
+      expect(res.text).toBe(
+        '<image name="frame.png" mimeType="image/png" bytes="70" />',
+      );
+    } finally {
+      await toolset.close();
+    }
   });
 
   it("skips audio with a warning when whisper is not configured", async () => {
@@ -313,6 +519,7 @@ describe("[mcp] binary content blocks", () => {
         { type: "audio", data: toBase64("not audio"), mimeType: "audio/wav" },
       ]);
 
+      expect(isToolMediaOutput(output)).toBe(false);
       expect(output).toBe("kept");
       expect(libLog.warn).toHaveBeenCalledWith(
         { audio: 1 },
@@ -338,13 +545,19 @@ describeIfWhisper("[mcp] audio content blocks", () => {
     restoreWhisperConfig(original);
   });
 
-  itIfWhisper("transcribes an audio block into a transcript tag", async () => {
-    const output = await callTool(
-      [{ type: "audio", data: toBase64(speech), mimeType: "audio/wav" }],
-      { audio: { enabled: true, fetchRemoteUrls: false } },
+  itIfWhisper("transcribes an audio block into a transcript part", async () => {
+    const output = expectMediaOutput(
+      await callTool(
+        [{ type: "audio", data: toBase64(speech), mimeType: "audio/wav" }],
+        { audio: { enabled: true, fetchRemoteUrls: false } },
+      ),
     );
 
-    const text = String(output);
+    expect(output.content).toBe("");
+    expect(output.parts).toHaveLength(1);
+    const part = output.parts?.[0];
+    expect(part?.type).toBe("text");
+    const text = part?.type === "text" ? part.text : "";
     expect(text.startsWith('<video_transcript name="audio">\n')).toBe(true);
     expect(text.toLowerCase()).toContain("quick brown fox");
     expect(text.endsWith("\n</video_transcript>")).toBe(true);

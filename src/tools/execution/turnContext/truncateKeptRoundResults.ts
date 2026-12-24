@@ -68,6 +68,7 @@ export function truncateKeptRoundResults(
             },
       );
     }
+    if (r.mediaMessage !== undefined) messages.push(r.mediaMessage);
   }
 
   return { messages, truncatedCount };

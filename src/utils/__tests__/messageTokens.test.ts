@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest";
 import type { ChatCompletionMessageParam } from "openai/resources";
 
 import {
+  HIGH_DETAIL_IMAGE_TOKENS,
   estimateMessageTokens,
   estimateMessagesTokens,
+  estimateNonTextPartTokens,
   estimateTextTokens,
   estimateToolDefinitionsTokens,
 } from "~/utils/messageTokens.js";
@@ -202,5 +204,67 @@ describe("estimateMessagesTokens", () => {
 
   it("returns 0 for an empty list", () => {
     expect(estimateMessagesTokens([])).toBe(0);
+  });
+});
+
+describe("estimateNonTextPartTokens", () => {
+  it("charges HIGH_DETAIL_IMAGE_TOKENS for detail: high images", () => {
+    expect(
+      estimateNonTextPartTokens({
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "high" },
+      }),
+    ).toBe(HIGH_DETAIL_IMAGE_TOKENS);
+  });
+
+  it("charges the flat stand-in for auto, low, or omitted detail", () => {
+    // 85 * 3 = 255 chars -> ceil(255 / 3.6) = 71 tokens.
+    expect(
+      estimateNonTextPartTokens({
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "auto" },
+      }),
+    ).toBe(71);
+    expect(
+      estimateNonTextPartTokens({
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==", detail: "low" },
+      }),
+    ).toBe(71);
+    expect(
+      estimateNonTextPartTokens({
+        type: "image_url",
+        image_url: { url: "data:image/png;base64,AA==" },
+      }),
+    ).toBe(71);
+  });
+
+  it("falls back to the flat stand-in for non-image or malformed values", () => {
+    expect(estimateNonTextPartTokens(null)).toBe(71);
+    expect(estimateNonTextPartTokens({ type: "input_audio" })).toBe(71);
+    expect(estimateNonTextPartTokens({ image_url: "invalid" })).toBe(71);
+  });
+
+  it("respects custom charsPerToken and nonTextPartTokens ratios", () => {
+    expect(
+      estimateNonTextPartTokens(
+        {
+          type: "image_url",
+          image_url: { url: "https://x/y.png", detail: "low" },
+        },
+        1,
+        100,
+      ),
+    ).toBe(300);
+    expect(
+      estimateNonTextPartTokens(
+        {
+          type: "image_url",
+          image_url: { url: "https://x/y.png", detail: "high" },
+        },
+        2,
+        100,
+      ),
+    ).toBe(HIGH_DETAIL_IMAGE_TOKENS);
   });
 });

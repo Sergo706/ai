@@ -78,7 +78,7 @@ Stores individual `"user"` and `"assistant"` turns, parsed attachment parts, too
 | `role` | `varchar(50)` | `NOT NULL` | `"user"` or `"assistant"`. |
 | `content` | `text` | `NOT NULL` | Raw user prompt or final assistant text. |
 | `parts` | JSON (`ParsedFilePart[]`) | Nullable | Parsed attachment parts (extracted `<file>`, `<video_transcript>`, and `image_url` entries) kept separate from the raw prompt in `content`. Added by migration `002_message_parts`. |
-| `trace` | JSON ([`MessageTrace`](/api-reference/database#messagetrace)) | Nullable | Assistant reasoning rounds, unredacted tool steps, and any `TraceExtension` fields. |
+| `trace` | JSON ([`MessageTrace`](/api-reference/database#messagetrace)) | Nullable | Assistant reasoning rounds, unredacted tool steps (including optional [`StoredToolStep.parts`](/api-reference/database#storedtoolstep) for tool-returned documents, transcripts, image markers, and persisted images — no migration needed), and any `TraceExtension` fields. |
 | `created_at` | Timestamp | `NOT NULL DEFAULT CURRENT_TIMESTAMP` | Insert timestamp. |
 | `embedding` | Vector | Nullable | Matching embedding (`matchingModel`) on user messages for semantic cache lookups. |
 | `tools_used` | JSON (`string[]`) | Nullable | Names of tools invoked during an assistant turn (checked against semantic cache `poisonTools`). |

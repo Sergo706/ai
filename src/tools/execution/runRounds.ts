@@ -14,7 +14,12 @@ import {
   validateBudgets,
 } from "./protocol";
 import { streamRound } from "./streamRound";
-import { executeToolCall } from "./executeCall";
+import {
+  executeToolCallWithMedia,
+  type ToolCallExecution,
+} from "./executeCall";
+import { buildToolMediaMessage } from "../../chat/media/buildToolMediaMessage";
+import type { ToolMediaImage } from "../../chat/media/types";
 import {
   prepareTurnMessages,
   updateCalibration,
@@ -22,6 +27,7 @@ import {
   type MidTurnSummaryState,
   type ToolRoundRecord,
 } from "./turnContext";
+import { flattenRounds } from "./turnContext/utils";
 import { estimateToolDefinitionsTokens } from "../../utils/messageTokens";
 import type { ChatCompletionMessageParam } from "openai/resources";
 
@@ -93,10 +99,7 @@ export async function runToolRounds(
       return {
         messages: [
           ...baseMessages,
-          ...rounds.flatMap((r) => [
-            r.assistantMessage,
-            ...r.toolMessages.map((t) => t.message),
-          ]),
+          ...flattenRounds(rounds),
           ...trailingMessages,
         ],
         estimatedTokens: 0,
@@ -125,6 +128,7 @@ export async function runToolRounds(
 
   let calls = 0;
   let round = 0;
+  let imagesUsedThisTurn = 0;
 
   /** Tool name -> number of calls already executed, for `callIndex`. */
   const perToolCalls = new Map<string, number>();
@@ -240,13 +244,29 @@ export async function runToolRounds(
     const executable = toolCalls.slice(0, allowed);
     calls += executable.length;
 
-    const contents = new Array<string>(toolCalls.length);
+    const outcomes = new Array<ToolCallExecution | undefined>(toolCalls.length);
+    const executedMeta = new Map<
+      number,
+      {
+        durationMs: number;
+        parsedArgs: unknown;
+        callIndex: number;
+        callTotal: number;
+      }
+    >();
+
+    const limitPayload = toolError(
+      "CALL_LIMIT_EXCEEDED",
+      "Budget exhausted; this call was not executed.",
+    );
 
     toolCalls.slice(allowed).forEach((_call, offset) => {
-      contents[allowed + offset] = toolError(
-        "CALL_LIMIT_EXCEEDED",
-        "Budget exhausted; this call was not executed.",
-      );
+      outcomes[allowed + offset] = {
+        result: limitPayload,
+        parts: [],
+        content: limitPayload,
+        images: [],
+      };
     });
 
     const buckets = new Map<string, { width: number; indexes: number[] }>();
@@ -318,7 +338,7 @@ export async function runToolRounds(
               });
 
               const startedAt = Date.now();
-              contents[index] = await executeToolCall(
+              const execution = await executeToolCallWithMedia(
                 {
                   id: call.id,
                   type: "function",
@@ -334,32 +354,31 @@ export async function runToolRounds(
                   emit,
                   signal,
                 },
-                policy?.serializeForModel,
-                toolMaxResultTokens?.[call.name],
-                options.tools.context?.charsPerToken,
+                {
+                  serializeForModel: policy?.serializeForModel,
+                  maxResultTokens: toolMaxResultTokens?.[call.name],
+                  charsPerToken: tools.context?.charsPerToken,
+                  media: tools.media,
+                },
               );
+
+              outcomes[index] = execution;
+              executedMeta.set(index, {
+                durationMs: Date.now() - startedAt,
+                parsedArgs,
+                callIndex,
+                callTotal,
+              });
 
               emit?.({
                 type: "tool_end",
                 id: call.id,
                 name: call.name,
-                ok: !isErrorPayload(contents[index]),
+                ok: !isErrorPayload(execution.content),
                 durationMs: Date.now() - startedAt,
-                preview: truncateForPreview(contents[index], resultMode),
+                preview: truncateForPreview(execution.content, resultMode),
                 callIndex,
                 callTotal,
-              });
-
-              onToolResult?.({
-                id: call.id,
-                name: call.name,
-                args: parsedArgs,
-                ok: !isErrorPayload(contents[index]),
-                durationMs: Date.now() - startedAt,
-                callIndex,
-                callTotal,
-                result: contents[index],
-                previewHidden: resultMode === "none",
               });
             }),
           );
@@ -367,17 +386,104 @@ export async function runToolRounds(
       ),
     );
 
+    const imageOptions = tools.media?.images;
+    const imagesEnabled = imageOptions?.enabled === true;
+    const maxImagesPerRound = imagesEnabled
+      ? (imageOptions.maxImagesPerRound ?? 4)
+      : 0;
+    const maxImagesPerTurn = imagesEnabled
+      ? (imageOptions.maxImagesPerTurn ?? 8)
+      : 0;
+
+    const roundImages: ToolMediaImage[] = [];
+    const keptImagesByIndex = new Map<number, Set<object>>();
+    let roundCap = 0;
+
+    if (imagesEnabled) {
+      const roundBudget = Math.max(0, Math.floor(maxImagesPerRound));
+      const turnBudget = Math.max(
+        0,
+        Math.floor(maxImagesPerTurn) - imagesUsedThisTurn,
+      );
+      roundCap = Math.min(roundBudget, turnBudget);
+      let remaining = roundCap;
+
+      for (let index = 0; index < executable.length; index += 1) {
+        const execution = outcomes[index];
+        if (execution === undefined) continue;
+
+        const kept = new Set<object>();
+        for (const part of execution.images) {
+          roundImages.push({
+            toolName: executable[index].name,
+            toolCallId: executable[index].id,
+            part,
+          });
+          if (remaining > 0) {
+            kept.add(part);
+            remaining -= 1;
+          }
+        }
+
+        if (kept.size > 0) keptImagesByIndex.set(index, kept);
+      }
+
+      imagesUsedThisTurn += Math.min(roundImages.length, roundCap);
+    }
+
+    const roundMediaMessage = buildToolMediaMessage(roundImages, {
+      maxImages: roundCap,
+      round: round + 1,
+    });
+
+    for (let index = 0; index < executable.length; index += 1) {
+      const call = executable[index];
+      const execution = outcomes[index];
+      const meta = executedMeta.get(index);
+      if (execution === undefined || meta === undefined) continue;
+
+      const kept = keptImagesByIndex.get(index);
+      const persistedParts =
+        kept === undefined
+          ? execution.parts.filter((part) => part.type === "text")
+          : execution.parts.filter(
+              (part) => part.type === "text" || kept.has(part),
+            );
+
+      onToolResult?.({
+        id: call.id,
+        name: call.name,
+        args: meta.parsedArgs,
+        ok: !isErrorPayload(execution.content),
+        durationMs: meta.durationMs,
+        callIndex: meta.callIndex,
+        callTotal: meta.callTotal,
+        result: execution.result,
+        previewHidden: toolStreaming?.[call.name]?.emitResult === "none",
+        ...(persistedParts.length > 0 ? { parts: persistedParts } : {}),
+      });
+    }
+
     rounds.push({
       round,
       assistantMessage,
-      toolMessages: toolCalls.map((call, index) => ({
-        toolName: call.name,
-        message: {
-          role: "tool",
-          tool_call_id: call.id,
-          content: contents[index],
-        },
-      })),
+      toolMessages: toolCalls.map((call, index) => {
+        const execution = outcomes[index];
+        if (execution === undefined) {
+          throw new Error("Missing tool outcome for call.");
+        }
+        return {
+          toolName: call.name,
+          message: {
+            role: "tool" as const,
+            tool_call_id: call.id,
+            content: execution.content,
+          },
+        };
+      }),
+      ...(roundMediaMessage === undefined
+        ? {}
+        : { mediaMessage: roundMediaMessage }),
     });
   }
 

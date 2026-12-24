@@ -5,12 +5,18 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
+  clearFfmpegConfig,
   clearWhisperConfig,
   describeIfWhisper,
+  installFfmpegConfig,
   installWhisperConfig,
+  itIfMp4,
   itIfWhisper,
+  makeSpeechMp4,
   makeSpeechWav,
+  readFfmpegConfig,
   readWhisperConfig,
+  restoreFfmpegConfig,
   restoreWhisperConfig,
   WHISPER_BIN,
   WHISPER_MODEL,
@@ -18,10 +24,12 @@ import {
 } from "~~/test/test-utils/whisper";
 import {
   makeFile,
+  MP4_HEADER_BYTES,
   PNG_BYTES,
   toDataUri,
   WAV_BYTES,
 } from "~~/test/test-utils/media";
+import { libLog } from "~~/test/test-utils/logger";
 import {
   startHttpServer,
   type HttpServerHandle,
@@ -287,6 +295,26 @@ describe("parseAudioFiles validation", () => {
     }
   });
 
+  it("logs a warning and skips MP4/M4A files cleanly when extractor.ffmpegBin is unset", async () => {
+    const ffmpegState = readFfmpegConfig();
+    clearFfmpegConfig();
+
+    try {
+      const { results, errors } = await parseOnce([
+        entry(makeFile("demo.mp4", "video/mp4", MP4_HEADER_BYTES)),
+      ]);
+
+      expect(results).toEqual([]);
+      expect(errors).toEqual([]);
+      expect(libLog.warn).toHaveBeenCalledWith(
+        { filename: "demo.mp4" },
+        "ffmpeg is not configured; skipping MP4/M4A file",
+      );
+    } finally {
+      restoreFfmpegConfig(ffmpegState);
+    }
+  });
+
   it("removes a self-created temp directory on cleanup", async () => {
     const scratch = await mkdtemp(join(tmpdir(), "audio-scratch-"));
     const previousTmp = process.env.TMPDIR;
@@ -518,6 +546,46 @@ describeIfWhisper("parseAudioFiles transcription", () => {
         }
       } finally {
         await server.close();
+      }
+    },
+  );
+
+  itIfMp4(
+    "transcribes an MP4 video file via ffmpeg extraction and cleans up the intermediate WAV",
+    async () => {
+      const ffmpegState = readFfmpegConfig();
+      installFfmpegConfig();
+
+      try {
+        const mp4 = await makeSpeechMp4(
+          "the quick brown fox jumps over the lazy dog",
+        );
+        const tempDir = await mkdtemp(join(tmpdir(), "audio-mp4-custom-"));
+        const file = makeFile("clip.mp4", "video/mp4", mp4);
+        const result = await parseAudioFiles([entry(file)], { tempDir });
+
+        try {
+          expect(result.errors).toEqual([]);
+          expect(result.results).toHaveLength(1);
+          expect(result.results[0]).toMatchObject({
+            sourceName: "clip.mp4",
+            filename: "0_clip.m4a",
+            mimeType: "audio/mp4",
+            sizeBytes: mp4.byteLength,
+          });
+          expect(result.results[0].transcribe.toLowerCase()).toContain(
+            "quick brown fox",
+          );
+          expect(existsSync(join(tempDir, "0_clip.m4a.wav"))).toBe(false);
+          expect(existsSync(join(tempDir, "0_clip.m4a"))).toBe(true);
+        } finally {
+          await result.cleanup();
+        }
+
+        expect(await readdir(tempDir)).toEqual([]);
+        await rm(tempDir, { recursive: true, force: true });
+      } finally {
+        restoreFfmpegConfig(ffmpegState);
       }
     },
   );

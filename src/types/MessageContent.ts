@@ -20,3 +20,5 @@ export type ParsedFilePart =
         detail: ImageDetail;
       };
     };
+
+export type ToolImagePart = Extract<ParsedFilePart, { type: "image_url" }>;

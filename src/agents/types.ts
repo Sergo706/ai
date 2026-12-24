@@ -14,6 +14,7 @@ import type {
   ThinkingEffort,
   ToolLoopContextOptions,
 } from "../types/ToolExecutionTypes";
+import type { ToolLoopMediaOptions } from "../types/ToolMedia";
 
 /**
  * SDK options that describe *how* a request travels, not what it contains.
@@ -84,6 +85,8 @@ export interface ModelOptions {
      */
     maxCalls?: number;
     context?: ToolLoopContextOptions;
+    /** Binary media handling for tool results. Every branch defaults to off. */
+    media?: ToolLoopMediaOptions;
   };
   /** Provider reasoning budget, forwarded as `reasoning_effort`. */
   thinkingEffort?: ThinkingEffort;

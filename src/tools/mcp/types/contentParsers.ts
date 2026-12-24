@@ -1,3 +1,4 @@
+import { ParsedFilePart } from "~~/src/types";
 import type { ParseFileLimits } from "../../../utils/documentParser";
 import type { ParseImagesOptions } from "../../../utils/imageTypeTob64";
 import type { ParseAudioOptions } from "../../../utils/parseAudioFiles/parseAudioFiles";
@@ -40,4 +41,22 @@ export interface McpContentParserOptions {
   audio?: McpAudioParserOptions;
   /** Resource blobs containing documents or text. Defaults to enabled. */
   documents?: McpDocumentParserOptions;
+}
+
+export interface BlockResult {
+  /** Text for `contentToText` (prompts and resources), in block order. */
+  rendered: string;
+  /** Plain text that belongs in the tool result itself. */
+  result: string;
+  /** Attachment parts produced by this block. */
+  parts: ParsedFilePart[];
+}
+
+export interface CollectedContent {
+  /** Rendered text in block order, including markers and attachment text. */
+  text: string;
+  /** Plain tool result text, excluding attachment-derived text. */
+  resultText: string;
+  /** Attachment parts in block order. */
+  parts: ParsedFilePart[];
 }

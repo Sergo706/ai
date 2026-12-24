@@ -29,3 +29,5 @@ export {
 export { TraceCollector, type TraceExtension } from "./traceCollector";
 export { tryCachedReply } from "./semanticCacheReply";
 export * from "./messageContent";
+export { renderToolResult } from "./media/utils";
+export type { RenderedToolResult, ToolMediaImage } from "./media/types";

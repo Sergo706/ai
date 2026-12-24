@@ -27,7 +27,7 @@ import {
 | Module                                                | Covers                                                                                         |
 | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
 | [Agents](/api-reference/agents)                       | `createAgent()`, turn inputs, turn results, attachment options, and agent configuration types. |
-| [Tools](/api-reference/tools)                         | Core tool-loop and registry exports, mid-turn context guard, and schemas. |
+| [Tools](/api-reference/tools)                         | Core tool-loop and registry exports, tool media, mid-turn context guard, and schemas. |
 | [MCP](/api-reference/mcp)                             | `createMcpToolset()`, transport configs, auth, progress, elicitation, caching, and health.     |
 | [Streaming & SSE](/api-reference/sse)                 | SSE framing, stream builders, event sinks, tracing, abort control, and low-level chat helpers. |
 | [RAG](/api-reference/rag)                             | `generateEmbedding()`, `generateMatchingEmbedding()`, `prepareScrape()`, adaptive filtering.   |
@@ -44,7 +44,7 @@ import {
   `createAgent()`, turn inputs, stream handles, structured output, and attachment types.
   :::
   :::card{title="Tools" icon="i-lucide-wrench" to="/api-reference/tools"}
-  `executeToolLoop()`, `buildToolRegistry()`, built-in tool factories, URL extraction, and schemas.
+  `executeToolLoop()`, `buildToolRegistry()`, `toolResult()`, built-in tool factories, URL extraction, and schemas.
   :::
   :::card{title="MCP" icon="i-lucide-plug" to="/api-reference/mcp"}
   `createMcpToolset()`, HTTP and stdio configs, auth strategies, elicitation, caching, and health checks.

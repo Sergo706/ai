@@ -3,6 +3,7 @@ import type {
   ChatCompletionAssistantMessageParam,
   ChatCompletionMessageParam,
   ChatCompletionToolMessageParam,
+  ChatCompletionUserMessageParam,
 } from "openai/resources/chat/completions";
 import type {
   PrepareTurnMessagesInput,
@@ -45,6 +46,7 @@ export function makeToolRound(
     name?: string;
     args?: string;
     content?: string | null;
+    mediaMessage?: ChatCompletionUserMessageParam;
   } = {},
 ): ToolRoundRecord {
   const name = options.name ?? "search";
@@ -78,7 +80,14 @@ export function makeToolRound(
     },
   }));
 
-  return { round, assistantMessage, toolMessages };
+  return {
+    round,
+    assistantMessage,
+    toolMessages,
+    ...(options.mediaMessage === undefined
+      ? {}
+      : { mediaMessage: options.mediaMessage }),
+  };
 }
 
 /**

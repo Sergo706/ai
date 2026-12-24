@@ -7,6 +7,7 @@ import {
   estimateTextTokens,
   truncateTextByTokens,
 } from "~~/src/utils";
+import { isToolMediaMessage } from "../../../chat/media/utils";
 
 export function trimBaseMessagesToBudget(
   baseMessages: readonly ChatCompletionMessageParam[],
@@ -45,6 +46,13 @@ export function trimBaseMessagesToBudget(
       while (
         firstNonSystem < working.length - 1 &&
         working[firstNonSystem]?.role === "tool"
+      ) {
+        working.splice(firstNonSystem, 1);
+        dropped += 1;
+      }
+      if (
+        firstNonSystem < working.length - 1 &&
+        isToolMediaMessage(working[firstNonSystem])
       ) {
         working.splice(firstNonSystem, 1);
         dropped += 1;

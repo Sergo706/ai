@@ -30,6 +30,7 @@ export function flattenRounds(
   for (const record of rounds) {
     out.push(record.assistantMessage);
     for (const entry of record.toolMessages) out.push(entry.message);
+    if (record.mediaMessage !== undefined) out.push(record.mediaMessage);
   }
   return out;
 }

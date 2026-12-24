@@ -1,12 +1,20 @@
 import type { ChatCompletionMessageParam } from "openai/resources";
-import { estimateMessagesTokens } from "../utils/messageTokens";
+import {
+  estimateMessagesTokens,
+  estimateNonTextPartTokens,
+} from "../utils/messageTokens";
 import {
   Compaction,
   CompactionOutcome,
   CompactionState,
   HistoryMessage,
+  HistoryReplayOptions,
 } from "../types/Compaction";
 import { buildUserContent } from "./messageContent";
+import { ToolMediaImage } from "./media/types";
+import { renderToolResult } from "./media/utils";
+import { buildToolMediaMessage } from "./media/buildToolMediaMessage";
+import { ToolImagePart } from "../types";
 
 /** No compaction has ever run for this conversation. */
 export const EMPTY_COMPACTION_STATE: CompactionState = {
@@ -36,13 +44,46 @@ function toMessage(message: HistoryMessage): ChatCompletionMessageParam {
  */
 export function historyToMessages(
   message: HistoryMessage,
+  options: HistoryReplayOptions = {},
 ): ChatCompletionMessageParam[] {
   if (message.role !== "assistant") return [toMessage(message)];
 
   const steps = message.trace?.steps ?? [];
   if (steps.length === 0) return [toMessage(message)];
 
-  return [
+  const toolMessages: ChatCompletionMessageParam[] = [];
+  const toolImages: ToolMediaImage[] = [];
+
+  for (const step of steps) {
+    const rendered = renderToolResult(step.result, step.parts ?? []);
+
+    toolMessages.push({
+      role: "tool",
+      tool_call_id: step.id,
+      content: rendered.text,
+    });
+
+    if (options.includeToolImages === true) {
+      for (const part of rendered.images) {
+        toolImages.push({
+          toolName: step.name,
+          toolCallId: step.id,
+          part:
+            options.imageDetail === undefined
+              ? part
+              : {
+                  type: "image_url",
+                  image_url: {
+                    ...part.image_url,
+                    detail: options.imageDetail,
+                  },
+                },
+        });
+      }
+    }
+  }
+
+  const messages: ChatCompletionMessageParam[] = [
     {
       role: "assistant",
       content: null,
@@ -55,13 +96,21 @@ export function historyToMessages(
         },
       })),
     },
-    ...steps.map((step): ChatCompletionMessageParam => ({
-      role: "tool",
-      tool_call_id: step.id,
-      content: step.result,
-    })),
-    { role: "assistant", content: message.message },
+    ...toolMessages,
   ];
+
+  if (options.includeToolImages === true && toolImages.length > 0) {
+    const media = buildToolMediaMessage(toolImages, {
+      maxImages: options.maxToolImagesPerTurn ?? 8,
+      ...(options.imageDetail === undefined
+        ? {}
+        : { detail: options.imageDetail }),
+    });
+    if (media !== undefined) messages.push(media);
+  }
+
+  messages.push({ role: "assistant", content: message.message });
+  return messages;
 }
 
 function formatSummaryNote(summary: string): string {
@@ -88,23 +137,38 @@ function leadingSystemMessage(
   return [{ role: "system", content: parts.join("\n\n") }];
 }
 
+function imageSummaryPlaceholder(part: ToolImagePart): string {
+  const tokens = estimateNonTextPartTokens(part);
+  return `[image attachment: detail=${part.image_url.detail}, ~${String(tokens)} tokens; image content is not included in this text summary]`;
+}
+
 function summaryBlock(message: HistoryMessage): string {
   const blocks: string[] = [];
-  const textParts =
+
+  const userParts =
     message.role === "user"
-      ? (message.parts ?? [])
-          .filter((part) => part.type === "text")
-          .map((part) => part.text)
+      ? (message.parts ?? []).map((part) =>
+          part.type === "text" ? part.text : imageSummaryPlaceholder(part),
+        )
       : [];
-  const text = [message.message, ...textParts]
+
+  const text = [message.message, ...userParts]
     .filter((part) => part.trim().length > 0)
     .join("\n\n");
 
   if (text.length > 0) blocks.push(`${message.role}: ${text}`);
 
   for (const step of message.trace?.steps ?? []) {
-    if (step.result.trim().length > 0) {
-      blocks.push(`tool result: ${step.result}`);
+    const rendered = renderToolResult(step.result, step.parts ?? []);
+
+    const imageNotes = rendered.images.map(imageSummaryPlaceholder);
+
+    const stepText = [rendered.text, ...imageNotes]
+      .filter((part) => part.trim().length > 0)
+      .join("\n\n");
+
+    if (stepText.length > 0) {
+      blocks.push(`tool result: ${stepText}`);
     }
   }
 
@@ -161,6 +225,7 @@ export async function compactHistory(
   compaction: Compaction,
   summarize: (prompt: string) => Promise<string>,
   systemPrompt?: string,
+  replayOptions?: HistoryReplayOptions,
 ): Promise<CompactionOutcome> {
   const { keepRecentMessages, tokenThreshold } = compaction;
 
@@ -172,7 +237,10 @@ export async function compactHistory(
   const recent = keepCount > 0 ? pending.slice(-keepCount) : [];
   const older = pending.slice(0, pending.length - recent.length);
 
-  const pendingMessages = pending.flatMap(historyToMessages);
+  const toMessages = (messages: HistoryMessage[]) =>
+    messages.flatMap((message) => historyToMessages(message, replayOptions));
+
+  const pendingMessages = toMessages(pending);
   const currentForEstimate: ChatCompletionMessageParam[] = [
     ...summaryMessage(state.summary),
     ...pendingMessages,
@@ -192,7 +260,7 @@ export async function compactHistory(
 
   const summary = await summarize(buildSummaryPrompt(state.summary, older));
   const throughMessageId = older[older.length - 1].id;
-  const recentMessages = recent.flatMap(historyToMessages);
+  const recentMessages = toMessages(recent);
 
   const compactedForEstimate: ChatCompletionMessageParam[] = [
     ...summaryMessage(summary),

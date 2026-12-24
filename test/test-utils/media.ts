@@ -1,5 +1,7 @@
 import { Buffer } from "node:buffer";
 import { PDFDocument, StandardFonts } from "pdf-lib";
+import type { ToolMediaImage } from "~/chat/media/types";
+import type { ImageDetail, ToolImagePart } from "~/types/MessageContent";
 
 export const PNG_BYTES = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
@@ -31,6 +33,11 @@ export const WAV_BYTES = Buffer.concat([
   Buffer.from([0x00, 0x00, 0x00, 0x00]),
 ]);
 
+export const MP4_HEADER_BYTES = Buffer.from([
+  0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x69, 0x73, 0x6f, 0x6d, 0x00,
+  0x00, 0x02, 0x00, 0x69, 0x73, 0x6f, 0x6d, 0x6d, 0x70, 0x34, 0x31,
+]);
+
 export type FileData = Buffer | Uint8Array | string;
 
 function toBlobPart(data: Buffer | Uint8Array): Uint8Array<ArrayBuffer> {
@@ -50,6 +57,27 @@ export function makeFile(name: string, type: string, data: FileData): File {
 
 export function toDataUri(mimeType: string, data: Uint8Array): string {
   return `data:${mimeType};base64,${Buffer.from(data).toString("base64")}`;
+}
+
+export function makeImagePart(
+  data: Uint8Array = PNG_BYTES,
+  options: { mimeType?: string; detail?: ImageDetail } = {},
+): ToolImagePart {
+  return {
+    type: "image_url",
+    image_url: {
+      url: toDataUri(options.mimeType ?? "image/png", data),
+      detail: options.detail ?? "auto",
+    },
+  };
+}
+
+export function makeToolMediaImage(
+  toolName: string,
+  toolCallId: string,
+  part: ToolImagePart = makeImagePart(),
+): ToolMediaImage {
+  return { toolName, toolCallId, part };
 }
 
 export async function makePdf(pages: readonly string[]): Promise<Buffer> {

@@ -20,6 +20,15 @@ export interface StoredToolStep {
   callTotal: number;
   /** The handler's result, as text. */
   result: string;
+  /**
+   * Every attachment part the tool returned: document and transcript text,
+   * image markers, and image payloads.
+   *
+   * Replay goes through `renderToolResult()`,
+   * so text parts become `tool` content and image parts become the synthetic
+   * user message. Absent for plain-text tools and for older rows.
+   */
+  parts?: ParsedFilePart[];
   /** Hide the result from the UI while keeping it for the model. */
   previewHidden: boolean;
 }

@@ -178,10 +178,23 @@ describe("toFileInput", () => {
   it("classifies a plain file by its MIME type", () => {
     const image = makeFile("a.png", "image/png", PNG_BYTES);
     const audio = makeFile("a.wav", "audio/wav", Buffer.from([0]));
+    const mp4 = makeFile("clip.mp4", "video/mp4", Buffer.from([0]));
+    const mp4Codecs = makeFile(
+      "clip2.mp4",
+      "video/mp4; codecs=avc1.42E01E,mp4a.40.2",
+      Buffer.from([0]),
+    );
+    const mov = makeFile("clip.mov", "video/quicktime", Buffer.from([0]));
     const document = makeFile("a.txt", "text/plain", "x");
 
     expect(toFileInput(image)).toEqual({ type: "image", source: image });
     expect(toFileInput(audio)).toEqual({ type: "audio", source: audio });
+    expect(toFileInput(mp4)).toEqual({ type: "audio", source: mp4 });
+    expect(toFileInput(mp4Codecs)).toEqual({
+      type: "audio",
+      source: mp4Codecs,
+    });
+    expect(toFileInput(mov)).toEqual({ type: "document", source: mov });
     expect(toFileInput(document)).toEqual({
       type: "document",
       source: document,
@@ -239,6 +252,31 @@ describe("prepareAttachmentInputs", () => {
       "Attachment type is disabled; skipping",
     );
     expect(spies.warn).toHaveBeenCalledTimes(2);
+  });
+
+  it("routes plain video/mp4 files through audio enablement, defaults, and caps", () => {
+    const { logger, spies } = makeSpyLogger();
+    const mp4 = makeFile("demo.mp4", "video/mp4", Buffer.from([0]));
+
+    const enabledOptions = resolveAttachmentOptions({
+      audio: { enabled: true, maxFiles: 1, isLongAudioFile: true },
+    });
+    const prepared = prepareAttachmentInputs([mp4], enabledOptions, logger);
+    expect(prepared).toEqual([
+      { type: "audio", source: mp4, isLongAudioFile: true },
+    ]);
+    expect(() => {
+      assertAttachmentLimits([prepared[0], prepared[0]], enabledOptions);
+    }).toThrow("At most 1 audio files can be attached");
+
+    const disabledOptions = resolveAttachmentOptions({
+      audio: { enabled: false },
+    });
+    expect(prepareAttachmentInputs([mp4], disabledOptions, logger)).toEqual([]);
+    expect(spies.warn).toHaveBeenCalledWith(
+      { type: "audio", count: 1 },
+      "Attachment type is disabled; skipping",
+    );
   });
 
   it("returns an empty list without inputs", () => {
