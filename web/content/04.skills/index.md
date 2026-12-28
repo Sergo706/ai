@@ -26,7 +26,7 @@ All four features can run side by side on the same [`createAgent()`](/agents) in
 | **[RAG](/rag)** | `search_db` | Relevant chunks searched across thousands of stored documents | Queried dynamically by similarity | Large or frequently changing knowledge bases such as customer uploads, help centers, or product catalogs |
 
 ::tip
-Skills and `ToolSpec` tools complement each other directly. You can attach custom `ToolSpec` definitions to a skill loaded with [`loadSkillFromDir()`](/api-reference/skills#loadskillfromdir) so the model receives both the domain rules and the matching tools only when that workflow activates.
+Skills, `ToolSpec` tools, and MCP servers compose directly. You can attach custom `ToolSpec` definitions — or `specs` from [`createMcpToolset()`](/api-reference/mcp#createmcptoolset) — to a skill loaded with [`loadSkillFromDir()`](/api-reference/skills#loadskillfromdir) so the model receives the domain rules and specialized tools only when that workflow activates. See [Scope heavy MCP servers to a skill](/skills/resources-and-dynamic-tools#scope-heavy-mcp-servers-to-a-skill).
 ::
 
 ## Add skills to an agent
