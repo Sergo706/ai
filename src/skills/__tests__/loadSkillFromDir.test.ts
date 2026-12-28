@@ -379,4 +379,77 @@ describe("loadSkillFromDir & loadSkillsFromDir", () => {
       "exceeds maxFiles limit (2)",
     );
   });
+
+  it("matches overrides by frontmatter name in lenient mode and guards against unmatched override typos", async () => {
+    const ws = await makeWorkspace();
+    await ws.addSkill({
+      dirName: "claude-remotion-skill-main",
+      skillMd: [
+        "---",
+        "name: remotion-video",
+        "description: Build programmatic videos.",
+        "---",
+        "Render scenes carefully.",
+      ].join("\n"),
+    });
+    await ws.addSkill({
+      dirName: "broken-untrusted",
+      skillMd: "---\nname: broken-untrusted\n---\nMissing description.",
+    });
+
+    // Matches by frontmatter name when the cloned folder was renamed (lenient mode).
+    const byFrontmatter = await loadSkillsFromDir(ws.rootDir, {
+      validation: "lenient",
+      onInvalid: "warn",
+      overrides: {
+        "remotion-video": { eager: true, scriptRunner: false },
+        // Directory that exists on disk and gets skipped under onInvalid: "warn" must not false-throw.
+        "broken-untrusted": { scriptRunner: false },
+      },
+    });
+    expect(
+      byFrontmatter.map((s) => ({
+        name: s.name,
+        eager: s.eager,
+        scriptRunner: s.scriptRunner,
+      })),
+    ).toStrictEqual([
+      { name: "remotion-video", eager: true, scriptRunner: false },
+    ]);
+
+    // Unmatched non-security override throws under default onInvalid: "throw".
+    await expect(
+      loadSkillsFromDir(path.join(ws.rootDir, "claude-remotion-skill-main"), {
+        validation: "lenient",
+        overrides: {
+          "remotion-vid": { eager: true },
+        },
+      }),
+    ).rejects.toThrow(
+      'Unmatched skills.overrides key(s): "remotion-vid". Verify the skill directory name or frontmatter name',
+    );
+
+    // Unmatched non-security override warns and succeeds under onInvalid: "warn".
+    const warned = await loadSkillsFromDir(ws.rootDir, {
+      validation: "lenient",
+      onInvalid: "warn",
+      overrides: {
+        "remotion-vid": { eager: true },
+      },
+    });
+    expect(warned.map((s) => s.name)).toStrictEqual(["remotion-video"]);
+
+    // Unmatched scriptRunner: false ALWAYS throws even under onInvalid: "warn" (never fail open).
+    await expect(
+      loadSkillsFromDir(ws.rootDir, {
+        validation: "lenient",
+        onInvalid: "warn",
+        overrides: {
+          "third-party-typo": { scriptRunner: false },
+        },
+      }),
+    ).rejects.toThrow(
+      'Unmatched skills.overrides key(s) setting scriptRunner: false: "third-party-typo". Refusing to fail open',
+    );
+  });
 });

@@ -55,12 +55,22 @@ async function discoverCandidateDirs(rootDir: string): Promise<string[]> {
   return candidates;
 }
 
+function logUnmatchedOverrides(
+  unmatchedKeys: readonly string[],
+  discovered: readonly string[],
+): void {
+  try {
+    getConfiguration().logger.warn(
+      { unmatchedKeys, discovered },
+      "[skills] Ignoring unmatched skills.overrides keys",
+    );
+  } catch {}
+}
+
 function buildLoadOptions<TMeta>(
-  dirPath: string,
+  override: LoadSkillOptions<TMeta> | undefined,
   options: LoadSkillsFromDirOptions<TMeta>,
 ): LoadSkillOptions<TMeta> {
-  const dirName = path.basename(dirPath);
-  const override = options.overrides?.[dirName];
   return {
     ...(options.validation === undefined
       ? {}
@@ -68,6 +78,43 @@ function buildLoadOptions<TMeta>(
     ...(options.maxFiles === undefined ? {} : { maxFiles: options.maxFiles }),
     ...override,
   };
+}
+
+function formatKeyList(keys: readonly string[]): string {
+  return keys.map((key) => `"${key}"`).join(", ");
+}
+
+function verifyOverridesMatched<TMeta>(
+  overrides: Readonly<Record<string, LoadSkillOptions<TMeta>>> | undefined,
+  matchedKeys: ReadonlySet<string>,
+  discovered: readonly string[],
+  onInvalid: "throw" | "warn",
+): void {
+  if (overrides === undefined) return;
+  const unmatchedKeys = Object.keys(overrides).filter(
+    (key) => !matchedKeys.has(key),
+  );
+  if (unmatchedKeys.length === 0) return;
+
+  const discoveredSummary =
+    discovered.length > 0 ? formatKeyList(discovered) : "none";
+  const securityKeys = unmatchedKeys.filter(
+    (key) => overrides[key].scriptRunner === false,
+  );
+  if (securityKeys.length > 0) {
+    throw new Error(
+      `Unmatched skills.overrides key(s) setting scriptRunner: false: ${formatKeyList(securityKeys)}. Refusing to fail open; verify the skill directory name or frontmatter name (discovered: ${discoveredSummary}).`,
+    );
+  }
+
+  if (onInvalid === "warn") {
+    logUnmatchedOverrides(unmatchedKeys, discovered);
+    return;
+  }
+
+  throw new Error(
+    `Unmatched skills.overrides key(s): ${formatKeyList(unmatchedKeys)}. Verify the skill directory name or frontmatter name (discovered: ${discoveredSummary}).`,
+  );
 }
 
 /**
@@ -78,12 +125,19 @@ function buildLoadOptions<TMeta>(
  * (e.g. `"./skills"`) or a single skill folder itself (e.g.
  * `"./skills/pdf-processing"`).
  *
+ * Per-skill `overrides` match by directory basename first, then by frontmatter
+ * `name` (useful when a cloned folder was renamed under `validation: "lenient"`).
+ * Unmatched override keys throw by default (`onInvalid: "throw"`), log a
+ * warning under `onInvalid: "warn"`, and always throw when an unmatched entry
+ * sets `scriptRunner: false` so a typo never silently fails open.
+ *
  * @param dirOrDirs - One directory path or an array of directory paths to scan.
  * @param options - Validation mode, invalid-skill handling (`"throw"` or
  *   `"warn"`), optional per-skill `maxFiles` cap, and per-skill `overrides`.
  * @returns Loaded {@link SkillSpec} objects in deterministic directory order.
  * @throws If a root directory does not exist, a skill fails validation when
- *   `onInvalid` is `"throw"`, or two discovered skills share the same `name`.
+ *   `onInvalid` is `"throw"`, two discovered skills share the same `name`, or
+ *   an `overrides` key does not match any discovered skill.
  *
  * @example
  * ```ts
@@ -109,23 +163,46 @@ export async function loadSkillsFromDir<TMeta = unknown>(
 ): Promise<SkillSpec<TMeta>[]> {
   const dirs = typeof dirOrDirs === "string" ? [dirOrDirs] : dirOrDirs;
   const onInvalid = options.onInvalid ?? "throw";
+  const overrides = options.overrides;
   const specs: SkillSpec<TMeta>[] = [];
   const seen = new Set<string>();
+  const matchedOverrideKeys = new Set<string>();
+  const discoveredNames: string[] = [];
 
   for (const rootDir of dirs) {
     const candidates = await discoverCandidateDirs(rootDir);
     for (const candidate of candidates) {
+      const dirName = path.basename(candidate);
+      const hasDirOverride =
+        overrides !== undefined && Object.hasOwn(overrides, dirName);
+      if (hasDirOverride) matchedOverrideKeys.add(dirName);
+
       try {
-        const spec = await loadSkillFromDir<TMeta>(
+        let spec = await loadSkillFromDir<TMeta>(
           candidate,
-          buildLoadOptions(candidate, options),
+          buildLoadOptions(
+            hasDirOverride ? overrides[dirName] : undefined,
+            options,
+          ),
         );
+        if (
+          !hasDirOverride &&
+          overrides !== undefined &&
+          Object.hasOwn(overrides, spec.name)
+        ) {
+          matchedOverrideKeys.add(spec.name);
+          spec = await loadSkillFromDir<TMeta>(
+            candidate,
+            buildLoadOptions(overrides[spec.name], options),
+          );
+        }
         if (seen.has(spec.name)) {
           throw new Error(
             `Duplicate skill name "${spec.name}" discovered at "${candidate}".`,
           );
         }
         seen.add(spec.name);
+        discoveredNames.push(spec.name);
         specs.push(spec);
       } catch (err) {
         if (onInvalid === "warn") {
@@ -137,5 +214,11 @@ export async function loadSkillsFromDir<TMeta = unknown>(
     }
   }
 
+  verifyOverridesMatched(
+    overrides,
+    matchedOverrideKeys,
+    discoveredNames,
+    onInvalid,
+  );
   return specs;
 }
