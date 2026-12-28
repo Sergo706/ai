@@ -55,11 +55,12 @@ const EXTENSION_MIME_MAP: Readonly<Record<string, string>> = {
   ".mp4": "video/mp4",
 };
 
-const RESOURCE_BUCKETS: readonly { dir: string; kind: SkillResourceKind }[] = [
-  { dir: "references", kind: "reference" },
-  { dir: "assets", kind: "asset" },
-  { dir: "scripts", kind: "script" },
-];
+function classifyResourceKind(relativePath: string): SkillResourceKind {
+  if (relativePath.startsWith("references/")) return "reference";
+  if (relativePath.startsWith("assets/")) return "asset";
+  if (relativePath.startsWith("scripts/")) return "script";
+  return "other";
+}
 
 const SKILL_RELOADER_SYMBOL = Symbol.for("@riavzon/ai.skillReloader");
 
@@ -106,35 +107,13 @@ export async function inferResourceMime(
   return "application/octet-stream";
 }
 
-async function collectBucketFiles(args: {
+async function collectSkillFiles(args: {
   rootRealPath: string;
-  bucketDir: string;
-  kind: SkillResourceKind;
   maxFiles: number;
   entries: SkillResourceEntry[];
-  visitedDirs: Set<string>;
 }): Promise<void> {
-  const { rootRealPath, bucketDir, kind, maxFiles, entries, visitedDirs } =
-    args;
-  const startPath = path.join(rootRealPath, bucketDir);
-  if (!(await exists(startPath))) return;
-
-  let startReal: string;
-  try {
-    startReal = await realpath(startPath);
-  } catch {
-    return;
-  }
-  if (!isInsideRoot(rootRealPath, startReal)) {
-    logWarn(
-      { bucketDir, startReal },
-      "[skills] Skipping resource directory symlink escaping skill root",
-    );
-    return;
-  }
-
-  const startStat = await stat(startReal);
-  if (!startStat.isDirectory()) return;
+  const { rootRealPath, maxFiles, entries } = args;
+  const visitedDirs = new Set<string>();
 
   const walk = async (dirReal: string, relPrefix: string): Promise<void> => {
     if (visitedDirs.has(dirReal)) return;
@@ -147,7 +126,10 @@ async function collectBucketFiles(args: {
       if (dirent.name.startsWith(".")) continue;
 
       const childPath = path.join(dirReal, dirent.name);
-      const childRel = `${relPrefix}/${dirent.name}`;
+      const childRel =
+        relPrefix.length === 0 ? dirent.name : `${relPrefix}/${dirent.name}`;
+      if (childRel === "SKILL.md") continue;
+
       let childReal: string;
       try {
         childReal = await realpath(childPath);
@@ -174,26 +156,28 @@ async function collectBucketFiles(args: {
         }
         entries.push({
           path: childRel,
-          kind,
+          kind: classifyResourceKind(childRel),
           bytes: childStat.size,
         });
       }
     }
   };
 
-  await walk(startReal, bucketDir);
+  await walk(rootRealPath, "");
 }
 
 /**
  * Load a single `agentskills.io` skill directory containing `SKILL.md` and
- * optional `references/`, `assets/`, and `scripts/` subdirectories.
+ * any optional bundled files or subdirectories (`references/`, `assets/`,
+ * `scripts/`, root sibling docs, or custom directories).
  *
  * - Parses and validates frontmatter against the `agentskills.io` specification.
- * - Inventories `references/`, `assets/`, and `scripts/` recursively (with
+ * - Inventories all non-hidden files under the skill directory recursively
+ *   (classifying `references/`, `assets/`, `scripts/`, and `"other"`, with
  *   `maxFiles` defaulting to `Infinity`).
  * - Attaches a symlink-safe `readResource()` sandbox confined strictly inside
  *   the canonical skill directory (blocking `..`, absolute paths, dotfiles,
- *   and symlink escapes).
+ *   `SKILL.md`, and symlink escapes).
  * - Merges optional host-supplied native `ToolSpec`s and `scriptRunner`.
  *
  * @param dirPath - Path to the skill directory containing `SKILL.md`.
@@ -249,17 +233,11 @@ export async function loadSkillFromDir<TMeta = unknown>(
   });
 
   const entries: SkillResourceEntry[] = [];
-  const visitedDirs = new Set<string>([rootRealPath]);
-  for (const bucket of RESOURCE_BUCKETS) {
-    await collectBucketFiles({
-      rootRealPath,
-      bucketDir: bucket.dir,
-      kind: bucket.kind,
-      maxFiles,
-      entries,
-      visitedDirs,
-    });
-  }
+  await collectSkillFiles({
+    rootRealPath,
+    maxFiles,
+    entries,
+  });
   entries.sort((a, b) => a.path.localeCompare(b.path));
 
   const scripts = entries

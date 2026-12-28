@@ -10,17 +10,20 @@ export function truncateKeptRoundResults(
   rounds: readonly ToolRoundRecord[],
   excessTokens: number,
   charsPerToken: number,
+  protectedToolNames?: ReadonlySet<string>,
 ): { messages: ChatCompletionMessageParam[]; truncatedCount: number } {
   const items = rounds.flatMap((r) =>
-    r.toolMessages.map((entry) => {
-      const raw = contentText(entry.message.content);
-      return {
-        message: entry.message,
-        toolName: entry.toolName,
-        raw,
-        tokens: estimateTextTokens(raw, charsPerToken),
-      };
-    }),
+    r.toolMessages
+      .filter((entry) => !protectedToolNames?.has(entry.toolName))
+      .map((entry) => {
+        const raw = contentText(entry.message.content);
+        return {
+          message: entry.message,
+          toolName: entry.toolName,
+          raw,
+          tokens: estimateTextTokens(raw, charsPerToken),
+        };
+      }),
   );
 
   const reducibleTotal = items.reduce(

@@ -7,7 +7,12 @@ import {
 } from "../../../test/test-utils/skillFixtures";
 import { RequestAbortedError } from "../../tools/execution/errors";
 import { buildToolRegistry, type ToolSpec } from "../../tools/toolRegistry";
-import { bindTurnSkills, createSkillToolset, loadSkillFromDir } from "../index";
+import {
+  bindTurnSkills,
+  createLocalScriptRunner,
+  createSkillToolset,
+  loadSkillFromDir,
+} from "../index";
 import {
   LIST_SKILLS_TOOL,
   LOAD_SKILL_TOOL,
@@ -494,5 +499,73 @@ describe("built-in skill tool handlers, policies, and error branches", () => {
       READ_SKILL_RESOURCE_TOOL,
       "unlocked_from_cache",
     ]);
+  });
+
+  it("unlocks read_skill_resource and lists root sibling and custom-directory files in load_skill manifest", async () => {
+    const ws = await createTempSkillWorkspace();
+    workspaces.push(ws);
+    const skillDir = await ws.addSkill({
+      dirName: "remotion-maps",
+      skillMd: [
+        "---",
+        "name: remotion-maps",
+        "description: Create map videos.",
+        "---",
+        "Load techniques/cesium/TECHNIQUE.md or 3d.md.",
+      ].join("\n"),
+      files: [
+        { path: "3d.md", content: "3D markup rules" },
+        {
+          path: "techniques/cesium/TECHNIQUE.md",
+          content: "Cesium flyover instructions",
+        },
+      ],
+    });
+
+    const mapSkill = await loadSkillFromDir(skillDir);
+    const bound = await bindTurnSkills({
+      configuredSpecs: [mapSkill],
+      options: {
+        specs: [mapSkill],
+        scriptRunner: createLocalScriptRunner({ cwd: ws.rootDir }),
+      },
+      turnInput: undefined,
+      history: [],
+      baseRegistry: buildToolRegistry({ userId: "u_maps" }, []),
+      globalToolNames: new Set(),
+      ctx: { userId: "u_maps" },
+    });
+
+    const r0 = bound.getRoundTools();
+    expect(toolNamesFrom(r0)).toStrictEqual([LOAD_SKILL_TOOL]);
+    const execCtx = { toolCallId: "tc_maps", callIndex: 1, callTotal: 1 };
+
+    const loaded = await r0.handlers[LOAD_SKILL_TOOL](
+      { name: "remotion-maps" },
+      execCtx,
+    );
+    expect(loaded).toContain('"3d.md"');
+    expect(loaded).toContain('"techniques/cesium/TECHNIQUE.md"');
+
+    // Only read_skill_resource unlocks (no top-level scripts/ => no run_skill_script).
+    const r1 = bound.getRoundTools();
+    expect(toolNamesFrom(r1)).toStrictEqual([
+      LOAD_SKILL_TOOL,
+      READ_SKILL_RESOURCE_TOOL,
+    ]);
+
+    const rootOut = await r1.handlers[READ_SKILL_RESOURCE_TOOL](
+      { skill: "remotion-maps", path: "./3d.md" },
+      execCtx,
+    );
+    expect(rootOut).toBe('<file name="3d.md">\n3D markup rules\n</file>');
+
+    const nestedOut = await r1.handlers[READ_SKILL_RESOURCE_TOOL](
+      { skill: "remotion-maps", path: "techniques/cesium/TECHNIQUE.md" },
+      execCtx,
+    );
+    expect(nestedOut).toBe(
+      '<file name="techniques/cesium/TECHNIQUE.md">\nCesium flyover instructions\n</file>',
+    );
   });
 });

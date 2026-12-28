@@ -24,6 +24,11 @@ import { buildSummaryPrompt } from "./buildSummaryPrompt";
 import { RequestAbortedError } from "../errors";
 import { getConfiguration } from "~~/src/config";
 import { pruneRound } from "./pruneRound";
+import {
+  collectPinnedProtectedOutputs,
+  groupHasProtectedTool,
+  type PinnedProtectedOutput,
+} from "./protectedTools";
 import { truncateKeptRoundResults } from "./truncateKeptRoundResults";
 import { trimBaseMessagesToBudget } from "./trimBaseMessagesToBudget";
 
@@ -47,6 +52,7 @@ function resolveSummaryOptions(
 function buildSummaryBridge(
   summary: MidTurnSummaryState,
   hasFollowing: boolean,
+  pinnedOutputs: readonly PinnedProtectedOutput[] = [],
 ): ChatCompletionMessageParam[] {
   const bridge: ChatCompletionMessageParam[] = [
     {
@@ -55,7 +61,21 @@ function buildSummaryBridge(
       content: `[Mid-turn working summary through round ${summary.throughRound + 1}]\n${summary.text}`,
     },
   ];
-  if (hasFollowing) {
+  if (pinnedOutputs.length > 0) {
+    const pinnedBody = pinnedOutputs
+      .map(
+        (item) =>
+          // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
+          `[Pinned verbatim output of "${item.toolName}" from round ${item.round + 1}]\n${item.content}`,
+      )
+      .join("\n\n");
+    bridge.push({
+      role: "user",
+      content: hasFollowing
+        ? `[System Note: Pinned tool outputs preserved verbatim from earlier rounds:]\n\n${pinnedBody}\n\n[System Note: Continue the task above using the working summary, the pinned outputs, and the verbatim tool rounds below.]`
+        : `[System Note: Pinned tool outputs preserved verbatim from earlier rounds:]\n\n${pinnedBody}`,
+    });
+  } else if (hasFollowing) {
     bridge.push({
       role: "user",
       content:
@@ -103,6 +123,11 @@ export async function prepareTurnMessages(
   );
   const keepRecentRounds =
     context.keepRecentRounds ?? DEFAULT_KEEP_RECENT_ROUNDS;
+  const protectedToolNames =
+    context.protectedToolNames !== undefined &&
+    context.protectedToolNames.length > 0
+      ? new Set(context.protectedToolNames)
+      : undefined;
   const summaryOptions = resolveSummaryOptions(context.summarize);
   const calibration = Math.min(
     MAX_CALIBRATION,
@@ -188,8 +213,16 @@ export async function prepareTurnMessages(
 
       if (summaryState) {
         const currentSummary = summaryState;
+        const summarized = older.filter(
+          (r) => r.round <= currentSummary.throughRound,
+        );
         const uncovered = older.filter(
           (r) => r.round > currentSummary.throughRound,
+        );
+        const pinnedOutputs = collectPinnedProtectedOutputs(
+          summarized,
+          [...uncovered, ...recent],
+          protectedToolNames,
         );
 
         const bridge = buildSummaryBridge(
@@ -197,8 +230,11 @@ export async function prepareTurnMessages(
           uncovered.length > 0 ||
             recent.length > 0 ||
             trailingMessages.length > 0,
+          pinnedOutputs,
         );
-        const olderGroups = uncovered.map((r) => pruneRound(r, charsPerToken));
+        const olderGroups = uncovered.map((r) =>
+          pruneRound(r, charsPerToken, protectedToolNames),
+        );
         // The summary bridge replaces every older summarized round, so the
         // prompt changed even when no new model summary was needed.
         compactionApplied = true;
@@ -217,7 +253,9 @@ export async function prepareTurnMessages(
       }
     }
 
-    const olderGroups = older.map((r) => pruneRound(r, charsPerToken));
+    const olderGroups = older.map((r) =>
+      pruneRound(r, charsPerToken, protectedToolNames),
+    );
     prunedRounds = Math.max(prunedRounds, older.length);
     compactionApplied = true;
     strategy = "prune";
@@ -258,6 +296,7 @@ export async function prepareTurnMessages(
       rendered.kept,
       excessRaw,
       charsPerToken,
+      protectedToolNames,
     );
     if (truncated.truncatedCount > 0) {
       truncatedResults += truncated.truncatedCount;
@@ -277,11 +316,19 @@ export async function prepareTurnMessages(
     estimated = estimate(candidate);
   }
 
-  // Last resort for pruned rounds: drop oldest complete groups.
+  // Last resort for pruned rounds: drop oldest unprotected groups first,
+  // falling back to protected groups only when no unprotected groups remain.
   while (estimated > effectiveBudget && rendered.olderGroups.length > 0) {
+    const unprotectedIdx = rendered.olderGroups.findIndex(
+      (group) => !groupHasProtectedTool(group, protectedToolNames),
+    );
+    const dropIdx = unprotectedIdx === -1 ? 0 : unprotectedIdx;
     rendered = {
       ...rendered,
-      olderGroups: rendered.olderGroups.slice(1),
+      olderGroups: [
+        ...rendered.olderGroups.slice(0, dropIdx),
+        ...rendered.olderGroups.slice(dropIdx + 1),
+      ],
     };
     droppedToolRounds += 1;
     compactionApplied = true;

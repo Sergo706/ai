@@ -395,6 +395,14 @@ export interface ToolLoopContextOptions {
   summarize?: boolean | ToolContextSummaryOptions;
   /** Override chars/token heuristic. Default: DEFAULT_CHARS_PER_TOKEN (3.6). */
   charsPerToken?: number;
+  /**
+   * Tool names whose outputs are preserved verbatim across mid-turn pruning,
+   * kept-round truncation, and rolling summarization.
+   *
+   * `createAgent()` automatically includes `"load_skill"` when skills are
+   * active on the turn.
+   */
+  protectedToolNames?: readonly string[];
   /** Fired whenever the guard modifies the active prompt. */
   onCompact?: (info: ToolContextCompactionInfo) => void;
 }

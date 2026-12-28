@@ -156,7 +156,7 @@ describe("createAgent full-features regression suite", () => {
         {
           name: "probe_media",
           description: "Probe media metadata via real stdio MCP server",
-          result: "1080x1920 30fps",
+          result: `1080x1920 30fps ${"stream_meta ".repeat(140)}`,
         },
       ],
     });
@@ -262,7 +262,7 @@ describe("createAgent full-features regression suite", () => {
             documents: { enabled: true },
           },
           context: {
-            contextWindow: 2350,
+            contextWindow: 3000,
             reserveTokens: 300,
             keepRecentRounds: 1,
             summarize: true,
@@ -395,6 +395,19 @@ describe("createAgent full-features regression suite", () => {
             m.role === "assistant" &&
             typeof m.content === "string" &&
             m.content.includes("[Mid-turn working summary through round 1]"),
+        ),
+      ).toBe(true);
+      expect(
+        r2Msgs.some(
+          (m) =>
+            m.role === "user" &&
+            typeof m.content === "string" &&
+            m.content.includes(
+              '[Pinned verbatim output of "load_skill" from round 1]',
+            ) &&
+            m.content.includes(
+              "Always inspect storyboard frames carefully before rendering.",
+            ),
         ),
       ).toBe(true);
       const r2ToolContents = r2Msgs

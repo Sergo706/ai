@@ -7,9 +7,14 @@ import { estimateTextTokens } from "~~/src/utils";
 export function pruneRound(
   record: ToolRoundRecord,
   charsPerToken: number,
+  protectedToolNames?: ReadonlySet<string>,
 ): ChatCompletionMessageParam[] {
   const out: ChatCompletionMessageParam[] = [record.assistantMessage];
   for (const entry of record.toolMessages) {
+    if (protectedToolNames?.has(entry.toolName)) {
+      out.push(entry.message);
+      continue;
+    }
     const raw = contentText(entry.message.content);
     const tokens = estimateTextTokens(raw, charsPerToken);
     if (tokens <= PRUNE_MIN_TOKENS) {

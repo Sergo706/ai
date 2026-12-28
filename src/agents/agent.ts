@@ -17,7 +17,10 @@ import {
   createSkillToolset,
   type BoundTurnSkills,
 } from "../skills";
-import { RUN_SKILL_SCRIPT_TOOL } from "../skills/tools/definitions";
+import {
+  LOAD_SKILL_TOOL,
+  RUN_SKILL_SCRIPT_TOOL,
+} from "../skills/tools/definitions";
 import { cachedTurn } from "./cachedTurn";
 import {
   assertAttachmentLimits,
@@ -330,7 +333,20 @@ export async function buildAgent<TMeta = unknown>(
           : { maxCalls: model.tools.maxCalls }),
         ...(model.tools?.context === undefined
           ? {}
-          : { context: model.tools.context }),
+          : {
+              context:
+                boundSkills === undefined
+                  ? model.tools.context
+                  : {
+                      ...model.tools.context,
+                      protectedToolNames: Array.from(
+                        new Set([
+                          ...(model.tools.context.protectedToolNames ?? []),
+                          LOAD_SKILL_TOOL,
+                        ]),
+                      ),
+                    },
+            }),
         ...(model.tools?.media === undefined
           ? {}
           : { media: model.tools.media }),

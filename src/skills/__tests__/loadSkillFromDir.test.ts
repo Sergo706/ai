@@ -287,4 +287,96 @@ describe("loadSkillFromDir & loadSkillsFromDir", () => {
     const discovered = await loadSkillsFromDir(ws.rootDir);
     expect(discovered.map((s) => s.name)).toStrictEqual(["mime-skill"]);
   });
+
+  it("inventories and reads root sibling files and custom subdirectories as kind 'other' without marking them runnable scripts", async () => {
+    const ws = await makeWorkspace();
+    const secretFile = await ws.writeExternalFile(
+      "external-secret.md",
+      "NO_ACCESS",
+    );
+    const skillDir = await ws.addSkill({
+      dirName: "remotion-maps",
+      skillMd: [
+        "---",
+        "name: remotion-maps",
+        "description: Create map videos with custom technique folders.",
+        "---",
+        "Read 3d.md or techniques/cesium/TECHNIQUE.md.",
+      ].join("\n"),
+      files: [
+        { path: "3d.md", content: "# 3D Rules\nUse WebGL carefully." },
+        {
+          path: "techniques/cesium/TECHNIQUE.md",
+          content: "# CesiumJS\nUse 3D Tiles.",
+        },
+        {
+          path: "techniques/cesium/assets/CesiumFlythrough.tsx",
+          content: "export const Flythrough = () => null;\n",
+        },
+        {
+          path: "techniques/scripts/helper.py",
+          content: "print('not a top-level script')\n",
+        },
+        { path: "techniques/.hidden.md", content: "ignored" },
+        { path: ".secret-root.md", content: "ignored" },
+      ],
+      symlinks: [
+        { path: "escape-root.md", target: secretFile },
+        { path: "techniques/escape-dir", target: path.dirname(secretFile) },
+      ],
+    });
+
+    const spec = await loadSkillFromDir(skillDir);
+    expect(spec.scripts).toBe(undefined);
+
+    const listed = await spec.listResources?.();
+    expect(listed?.map((e) => ({ path: e.path, kind: e.kind }))).toStrictEqual([
+      { path: "3d.md", kind: "other" },
+      { path: "techniques/cesium/assets/CesiumFlythrough.tsx", kind: "other" },
+      { path: "techniques/cesium/TECHNIQUE.md", kind: "other" },
+      { path: "techniques/scripts/helper.py", kind: "other" },
+    ]);
+
+    const rootSibling = await spec.readResource?.("./3d.md");
+    expect(rootSibling).toMatchObject({
+      name: "3d.md",
+      mimeType: "text/markdown",
+    });
+    if (rootSibling !== undefined && typeof rootSibling !== "string") {
+      expect(Buffer.from(rootSibling.data).toString("utf8")).toBe(
+        "# 3D Rules\nUse WebGL carefully.",
+      );
+    }
+
+    const customNested = await spec.readResource?.(
+      "techniques/cesium/TECHNIQUE.md",
+    );
+    expect(customNested).toMatchObject({
+      name: "techniques/cesium/TECHNIQUE.md",
+      mimeType: "text/markdown",
+    });
+    if (customNested !== undefined && typeof customNested !== "string") {
+      expect(Buffer.from(customNested.data).toString("utf8")).toBe(
+        "# CesiumJS\nUse 3D Tiles.",
+      );
+    }
+
+    await expect(spec.readResource?.("escape-root.md")).rejects.toThrow(
+      "escapes the allowed skill directory",
+    );
+    await expect(
+      spec.readResource?.("techniques/escape-dir/external-secret.md"),
+    ).rejects.toThrow("escapes the allowed skill directory");
+    await expect(spec.readResource?.("techniques/.hidden.md")).rejects.toThrow(
+      "hidden path",
+    );
+    await expect(spec.readResource?.(".secret-root.md")).rejects.toThrow(
+      "hidden path",
+    );
+
+    // maxFiles applies across root sibling and custom-directory "other" files too.
+    await expect(loadSkillFromDir(skillDir, { maxFiles: 2 })).rejects.toThrow(
+      "exceeds maxFiles limit (2)",
+    );
+  });
 });
