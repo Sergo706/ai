@@ -72,7 +72,7 @@ On Turn 1, the model sees only a compact `<available_skills>`{lang="xml"} list a
 
 ## What `@riavzon/ai` handles automatically
 
-- **Zero extra packages or database tables:** Skills parse `SKILL.md` frontmatter, sandbox relative paths, and reconstruct active skills across persisted turns from existing `messages.trace` records without any database migrations.
+- **Stateless with zero extra packages:** Skills require no database and no extra dependencies. They parse `SKILL.md` frontmatter, sandbox relative paths, and — when conversation persistence is enabled — reconstruct active skills across turns from existing conversation history.
 - **Progressive tool visibility:** Built-in helpers like `read_skill_resource` and `run_skill_script`, along with skill-attached `ToolSpec` tools, appear in the model's tool schema only after a skill that uses them becomes active.
 - **Path and symlink sandboxing:** Bundled file reads and script runs resolve canonical real paths and reject `..`{color="error"} segments, absolute paths, dotfiles, and symlinks pointing outside the skill folder.
 - **Safe multimodal parsing:** Bundled PDFs, spreadsheets, Markdown files, audio clips, and images run through the same attachment parsers as user uploads, keeping text-only models safe when image delivery is disabled.

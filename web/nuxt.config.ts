@@ -186,7 +186,7 @@ export default defineNuxtConfig({
           {
             title: "Examples",
             description:
-              "Complete runnable multi-file applications and recipes: interactive CLI app with MCP and bash tools, production web agent with SSE clients, custom tools, standalone tool-loop client, confirmation agent, multi-tenant RAG server, research workflow, and durable workflow runner.",
+              "Complete runnable multi-file applications and recipes: interactive CLI app with MCP and bash tools, production web agent with SSE clients, custom tools, standalone tool-loop client, confirmation agent, multi-tenant RAG server, research workflow, durable workflow runner, and skills-enabled agent.",
             href: "/examples",
           },
           {

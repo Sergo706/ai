@@ -114,12 +114,12 @@ Pass a [`ConfigurationInput`](/api-reference/configuration#configurationinput) o
   - `documentPrefix?: string` - Optional prefix prepended verbatim to document chunks in `generateEmbedding(text, "document")` and [`prepareScrape()`](/rag/chunking-and-preparation) (for example, `"Document: "` or `"search_document: "`). Stored `chunkText` and `fullContent` remain unprefixed, and `generateMatchingEmbedding()` ignores both prefixes.
   :::
 
-  :::field{name="redis" type="Redis | 'memory'" default="'memory'"}
-  Pass an `ioredis` client to share cached values, generated files, and run streams across replicas. Defaults to an in-memory cache.
+  :::field{name="redis" type="Redis | 'memory'"}
+  Pass an `ioredis` client to share cached values, generated files, and run streams across replicas. Default: `"memory"`{lang="ts-type"}.
   :::
 
-  :::field{name="logger" type="Logger" default="consoleLogger()"}
-  Any logger matching [`Logger`](/api-reference/configuration#logger) — a `pino` instance works directly. Use [`consoleLogger({ service: "api" })`](/api-reference/configuration#consolelogger) for structured console bindings.
+  :::field{name="logger" type="Logger"}
+  Any logger matching [`Logger`](/api-reference/configuration#logger) — a `pino` instance works directly. Default: `consoleLogger()`{lang="ts"}. Use [`consoleLogger({ service: "api" })`](/api-reference/configuration#consolelogger) for structured console bindings.
   :::
 ::
 
