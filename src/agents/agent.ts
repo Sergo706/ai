@@ -12,6 +12,12 @@ import { registerRun, publish } from "../runs/runRegistry";
 import type { RunHandle } from "../runs/types";
 import type { AgentEvent, ToolLoopOptions } from "../types/ToolExecutionTypes";
 import { validateToolLoopContext } from "../tools/execution/turnContext/validateToolLoopContext";
+import {
+  bindTurnSkills,
+  createSkillToolset,
+  type BoundTurnSkills,
+} from "../skills";
+import { RUN_SKILL_SCRIPT_TOOL } from "../skills/tools/definitions";
 import { cachedTurn } from "./cachedTurn";
 import {
   assertAttachmentLimits,
@@ -73,6 +79,16 @@ export async function buildAgent<TMeta = unknown>(
   }
 
   const tools = await assembleTools(config.tools);
+  const globalToolNames = new Set(tools.specs.map((spec) => spec.name));
+  let skillToolset: Agent<TMeta>["skills"];
+  if (config.skills !== undefined) {
+    try {
+      skillToolset = await createSkillToolset(config.skills, globalToolNames);
+    } catch (err) {
+      await tools.mcp?.close();
+      throw err;
+    }
+  }
   const client = resolveClient(config.model.request);
   let closed = false;
 
@@ -186,11 +202,27 @@ export async function buildAgent<TMeta = unknown>(
         ? await generateMatchingEmbedding(input.message)
         : undefined;
 
+    const semanticCacheOptions =
+      config.semanticCache === undefined
+        ? undefined
+        : skillToolset === undefined
+          ? config.semanticCache
+          : {
+              ...config.semanticCache,
+              poisonTools: Array.from(
+                new Set([
+                  ...(config.semanticCache.poisonTools ?? []),
+                  RUN_SKILL_SCRIPT_TOOL,
+                ]),
+              ),
+            };
+
     const cacheHit = await cachedTurn<Output<S>>({
-      options: config.semanticCache,
+      options: semanticCacheOptions,
       conversationId,
       userId: input.userId,
       hasFiles,
+      skipCache: input.skills !== undefined,
       message: input.message,
       embedding,
       log,
@@ -208,21 +240,11 @@ export async function buildAgent<TMeta = unknown>(
       );
     }
 
-    const onConfirm = input.onConfirm ?? config.tools?.onConfirm;
-    const registry = bindTools(
-      tools.specs,
-      {
-        userId: input.userId ?? "anonymous",
-        conversationId,
-        meta,
-      },
-      onConfirm === undefined ? undefined : { onConfirm },
-    );
-
     const trace = new TraceCollector<Record<string, unknown>>(
       config.trace ?? [],
     );
 
+    let effectiveThroughMessageId: number | null = state.throughMessageId;
     const historyMessages = await buildHistoryMessages({
       history: [...history],
       state,
@@ -230,11 +252,49 @@ export async function buildAgent<TMeta = unknown>(
       conversationId,
       client,
       model,
+      onWatermark: (id) => {
+        effectiveThroughMessageId = id;
+      },
     });
+
+    const onConfirm = input.onConfirm ?? config.tools?.onConfirm;
+    const sharedUsedTools = new Set<string>();
+    const toolCtx = {
+      userId: input.userId ?? "anonymous",
+      conversationId,
+      meta,
+    };
+    const registryOptions = {
+      ...(onConfirm === undefined ? {} : { onConfirm }),
+      usedTools: sharedUsedTools,
+    };
+    const registry = bindTools(tools.specs, toolCtx, registryOptions);
+
+    let boundSkills: BoundTurnSkills | undefined;
+    if (
+      skillToolset !== undefined ||
+      (input.skills?.extra !== undefined && input.skills.extra.length > 0)
+    ) {
+      boundSkills = await bindTurnSkills({
+        configuredSpecs: skillToolset?.specs ?? [],
+        options: config.skills ?? {},
+        turnInput: input.skills,
+        history,
+        throughMessageId: effectiveThroughMessageId,
+        baseRegistry: registry,
+        globalToolNames,
+        ctx: toolCtx,
+        sharedUsedTools,
+        registryOptions: onConfirm === undefined ? undefined : { onConfirm },
+      });
+    }
 
     const messages = composeMessages({
       systemInstructions: config.systemInstructions,
       userContext: userContext(input.user),
+      ...(boundSkills === undefined || boundSkills.promptBlock.length === 0
+        ? {}
+        : { skillsContext: boundSkills.promptBlock }),
       history: historyMessages,
       message: userContent,
     });
@@ -249,11 +309,16 @@ export async function buildAgent<TMeta = unknown>(
       model.body = { ...model.body, response_format: { type: "json_object" } };
     }
 
+    const initialTools = boundSkills?.getRoundTools();
+
     const loopOptions: ToolLoopOptions = {
       client,
       model: model.model,
       messages,
-      availableTools: tools.definitions,
+      availableTools: initialTools?.availableTools ?? tools.definitions,
+      ...(boundSkills === undefined
+        ? {}
+        : { resolveRoundTools: boundSkills.getRoundTools }),
       tools: {
         temperature: model.tools?.temperature ?? DEFAULT_TOOL_TEMPERATURE,
         maxTokens: model.tools?.maxTokens ?? DEFAULT_TOOL_MAX_TOKENS,
@@ -274,10 +339,12 @@ export async function buildAgent<TMeta = unknown>(
         temperature: model.temperature ?? DEFAULT_CHAT_TEMPERATURE,
         maxTokens: model.maxTokens ?? DEFAULT_CHAT_MAX_TOKENS,
       },
-      handlers: registry.handlers,
-      toolConcurrency: registry.toolConcurrency,
-      toolStreaming: registry.toolStreaming,
-      toolMaxResultTokens: registry.toolMaxResultTokens,
+      handlers: initialTools?.handlers ?? registry.handlers,
+      toolConcurrency:
+        initialTools?.toolConcurrency ?? registry.toolConcurrency,
+      toolStreaming: initialTools?.toolStreaming ?? registry.toolStreaming,
+      toolMaxResultTokens:
+        initialTools?.toolMaxResultTokens ?? registry.toolMaxResultTokens,
       ...(signal === undefined ? {} : { signal }),
       ...(model.thinkingEffort === undefined
         ? {}
@@ -369,6 +436,7 @@ export async function buildAgent<TMeta = unknown>(
     complete,
     close,
     ...(tools.mcp === undefined ? {} : { mcp: tools.mcp }),
+    ...(skillToolset === undefined ? {} : { skills: skillToolset }),
     config: Object.freeze({ ...config }),
   };
 }

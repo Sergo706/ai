@@ -8,9 +8,9 @@ seo:
   description: Create reusable AI agents with createAgent(), configure ModelOptions, understand runtime limits and yielded error frames, and run turns with agent.chat() or agent.complete().
 ---
 
-[`createAgent()`](/api-reference/agents#createagent) is the primary high-level abstraction in `@riavzon/ai`. Define an agent once at startup with an [`AgentConfig`](/api-reference/agents#agentconfig) — covering its model, tools, memory, and optional run-system settings — and reuse it across requests.
+[`createAgent()`](/api-reference/agents#createagent) is the primary high-level abstraction in `@riavzon/ai`. Define an agent once at startup with an [`AgentConfig`](/api-reference/agents#agentconfig) — covering its model, tools, skills, memory, and optional run-system settings — and reuse it across requests.
 
-Static setup happens inside `createAgent()`: built-in tool specs resolve, MCP servers connect, duplicate tool names fail fast, and inconsistent configuration (such as enabling `runs` or `compaction` without `conversation: { persist: true }`) throws immediately at construction rather than on the first user request.
+Static setup happens inside `createAgent()`: built-in tool specs resolve, MCP servers connect, `SKILL.md` folders validate, duplicate tool or skill names fail fast, and inconsistent configuration (such as enabling `runs` or `compaction` without `conversation: { persist: true }`) throws immediately at construction rather than on the first user request.
 
 ## Create an agent
 
@@ -211,6 +211,62 @@ Built-in tools, custom per-request [`ToolSpec`](/tools/custom-tools) definitions
   :::
 ::
 
+### `skills` (`SkillOptions<TMeta>`)
+
+Reusable `agentskills.io` `SKILL.md` playbooks, sandboxed `references/` and `assets/` files, opt-in `scripts/` runners, and skill-unlocked `ToolSpec` tools configured via [`SkillOptions`](/skills).
+
+::collapsible{name="SkillOptions properties"}
+  :::field-group
+    ::::field{name="specs" type="readonly SkillSpec<TMeta>[]"}
+    Pre-built [`SkillSpec`](/api-reference/skills#skillspec) definitions defined inline or loaded via [`loadSkillFromDir()`](/api-reference/skills#loadskillfromdir).
+    ::::
+
+    ::::field{name="dirs" type="readonly string[]"}
+    Directories scanned for `SKILL.md` folders at agent startup and whenever `agent.skills.refresh()` runs.
+    ::::
+
+    ::::field{name="mode" type="'on-demand' | 'eager'"}
+    Default progressive disclosure mode across turns, typed as [`SkillMode`](/skills/modes-and-discovery). Default: `"on-demand"`.
+    ::::
+
+    ::::field{name="discovery" type="'system-prompt' | 'tool' | 'both'"}
+    How on-demand skills are advertised: the `<available_skills>` XML catalog, the `list_skills` tool, or both. Default: `"system-prompt"`.
+    ::::
+
+    ::::field{name="validation" type="'strict' | 'lenient'"}
+    Frontmatter and folder-name validation strictness. Default: `"strict"`.
+    ::::
+
+    ::::field{name="onInvalid" type="'throw' | 'warn'"}
+    Whether an invalid folder inside `dirs` throws at startup or logs a warning and skips it. Default: `"throw"`.
+    ::::
+
+    ::::field{name="maxFiles" type="number"}
+    Optional cap on indexed files per skill directory. Default: `Infinity`.
+    ::::
+
+    ::::field{name="overrides" type="Readonly<Record<string, LoadSkillOptions<TMeta>>>"}
+    Per-skill [`LoadSkillOptions`](/api-reference/skills#loadskilloptions) overrides — covering `tools`, `eager`, and `scriptRunner` — keyed by directory basename when scanning `dirs`.
+    ::::
+
+    ::::field{name="formatPrompt" type="(skills: readonly SkillCatalogEntry[]) => string"}
+    Custom formatter replacing the default `<available_skills>` XML catalog block.
+    ::::
+
+    ::::field{name="resourceParsers" type="SkillResourceParserOptions"}
+    Byte, document, image, and audio parser limits for `read_skill_resource` and `agent.skills.readResource()`.
+    ::::
+
+    ::::field{name="scriptRunner" type="SkillScriptRunner<TMeta>"}
+    Opt-in default script runner such as [`createLocalScriptRunner()`](/skills/scripts-and-security) for activated skills with `scripts/`. Omitted by default, leaving script execution completely disabled.
+    ::::
+
+    ::::field{name="toolPolicies" type="SkillOptions<TMeta>['toolPolicies']"}
+    Execution policy overrides covering `cache`, `maxCalls`, `concurrency`, `stream`, `requireConfirmation`, `onConfirm`, and `maxResultTokens` for the four built-in skill tools.
+    ::::
+  :::
+::
+
 ### `conversation` (`ConversationOptions`)
 
 Enables persisted threads in the `conversations` and `messages` tables ([`ConversationOptions`](/agents/conversations)). Omit to keep the agent stateless.
@@ -281,7 +337,7 @@ Summarizes older messages into a rolling `compacted_summary` once estimated hist
 
 ### `semanticCache` (`SemanticCacheOptions`)
 
-Checks recent stored exchanges by cosine similarity and reuses a near-identical reply before calling the model ([`SemanticCacheOptions`](/agents/semantic-caching)). Lookup is skipped when conversation persistence is off or the turn includes file attachments.
+Checks recent stored exchanges by cosine similarity and reuses a near-identical reply before calling the model ([`SemanticCacheOptions`](/agents/semantic-caching)). Lookup is skipped when conversation persistence is off, when the turn includes file attachments, or when per-turn `input.skills` overrides are passed. When skills are configured, `run_skill_script` is also treated as a poison tool automatically.
 
 ::collapsible{name="SemanticCacheOptions properties"}
   :::field-group
@@ -369,7 +425,7 @@ Reserved per-agent [`EmbeddingOptions`](/api-reference/agents#embeddingoptions) 
 
 ## Run turns: `chat()` vs. `complete()`
 
-Every [`Agent<TMeta>`](/api-reference/agents#agent) exposes two execution methods, plus `mcp`, `close()`, and `readonly config`.
+Every [`Agent<TMeta>`](/api-reference/agents#agent) exposes two execution methods, plus `mcp`, `skills`, `close()`, and `readonly config`.
 
 ::tabs
 :::tabs-item{icon="i-lucide-radio" label="agent.chat() (Streaming)"}
@@ -470,6 +526,10 @@ Every call to `agent.chat()` or `agent.complete()` accepts these request-scoped 
     Partial metadata shallow-merged over `AgentConfig.meta` for this turn's tool factories.
     ::::
 
+    ::::field{name="skills" type="TurnSkillInput<TMeta>"}
+    Per-turn [`TurnSkillInput`](/skills/turn-overrides#override-skills-per-turn) overrides covering `activate`, `only`, `exclude`, `mode`, and ephemeral `extra` skills. Passing `skills` skips semantic cache lookup for that turn, and `extra` skills never inherit `AgentConfig.skills.scriptRunner`.
+    ::::
+
     ::::field{name="onConfirm" type="ToolConfirmationFn<TMeta>"}
     Per-turn [`ToolConfirmationFn`](/tools/confirmation-policy) callback `(toolName, args, ctx, execCtx) => boolean | Promise<boolean>` that overrides `AgentConfig.tools.onConfirm` for tools using `requireConfirmation` without their own `spec.onConfirm`.
     ::::
@@ -516,7 +576,7 @@ Information about the user:
 - Other: <JSON array of user.other>
 ```
 
-Only populated fields are included; if `input.user` has no populated fields, nothing is appended. Review [File Attachments](/agents/attachments#understand-what-the-model-receives) and [History Compaction](/agents/compaction#exact-prompts-injected-by-compaction) for attachment and stored-summary prompt blocks. Read [Context Management](/agents/context-management), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-budget-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode) for in-flight context, tool-loop, and structured-output prompts.
+Only populated fields are included; if `input.user` has no populated fields, nothing is appended. Review [Modes & Discovery](/skills/modes-and-discovery#exact-prompts-and-runtime-notes-sent-to-the-model), [File Attachments](/agents/attachments#understand-what-the-model-receives), and [History Compaction](/agents/compaction#exact-prompts-injected-by-compaction) for skill blocks, attachments, and stored-summary prompt blocks. Read [Context Management](/agents/context-management), [Low-Level Tool Loop](/tools/tool-loop#injected-prompts-and-budget-messages), and [Structured Output](/agents/structured-output#exact-prompts-used-in-validated-json-mode) for in-flight context, tool-loop, and structured-output prompts.
 ::
 
 #### `ChatInput.json` (`JsonOptions<S>`)
@@ -663,6 +723,10 @@ process.on("SIGTERM", async () => {
 
 When `tools.mcp` is configured, `agent.mcp` exposes the live [`McpToolset`](/tools/mcp-tools) attached to the agent (otherwise it is `undefined`). Use it outside a turn to inspect connected servers, read resources or prompts, run health checks, or refresh server catalogs.
 
+## Inspect and reload skills with `agent.skills`
+
+When `skills` is configured, `agent.skills` exposes the live [`SkillToolset`](/skills/authoring-and-loading-skills#inspect-and-hot-reload-skills-at-runtime) attached to the agent, and remains `undefined` when no skills are configured. Read `agent.skills.catalog` to power `/skills` listings or slash-command pickers, call `agent.skills.readResource()` to read bundled files from backend code, or call `await agent.skills.refresh()` to reload edited `SKILL.md` directories and `loadSkillFromDir()` specs in place.
+
 ## Escape the abstraction (`agent.config`)
 
 Every agent exposes `readonly config: AgentConfig<TMeta>` so you can inspect the resolved configuration or drop down to [`executeToolLoop()`](/tools/tool-loop), [`buildToolRegistry()`](/tools/tool-registry), and [`runAgentStream()`](/sse/event-sinks-and-agent-streams) directly whenever a route needs custom orchestration.
@@ -696,6 +760,10 @@ Every agent exposes `readonly config: AgentConfig<TMeta>` so you can inspect the
 
   :::card{icon="i-lucide-plug" title="MCP Tools" to="/tools/mcp-tools"}
   Connect Streamable HTTP or local stdio MCP servers with namespacing, caching, and live `agent.mcp` access.
+  :::
+
+  :::card{icon="i-lucide-book-marked" title="Agent Skills" to="/skills"}
+  Load `SKILL.md` playbooks, bundled reference files, opt-in helper scripts, and skill-unlocked tools on demand.
   :::
 
   :::card{icon="i-lucide-shield-check" title="Durable Agent Runs" to="/agents/agent-runs"}

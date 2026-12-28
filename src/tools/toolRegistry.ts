@@ -67,6 +67,11 @@ export interface ToolRegistryOptions<TMeta = unknown> {
    * closed with `CONFIRMATION_REQUIRED` and the handler never runs.
    */
   onConfirm?: ToolConfirmationFn<TMeta>;
+  /**
+   * Optional shared set used to record executed tool names across multiple
+   * registries belonging to the same turn (e.g. base tools + dynamic skill tools).
+   */
+  usedTools?: Set<string>;
 }
 
 /**
@@ -201,7 +206,7 @@ export function buildToolRegistry<TMeta = unknown>(
   specs: readonly ToolSpec<TMeta>[],
   options?: ToolRegistryOptions<TMeta>,
 ): ToolRegistry {
-  const usedTools = new Set<string>();
+  const usedTools = options?.usedTools ?? new Set<string>();
   const counts = new Map<string, number>();
   const handlers: Record<string, ToolHandler> = {};
   const definitions: Record<string, ChatCompletionTool> = {};

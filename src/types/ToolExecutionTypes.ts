@@ -260,6 +260,15 @@ export type AgentEvent = BuiltInAgentEvent | CustomAgentEvent;
 /** Writes one `AgentEvent` to a stream. */
 export type AgentEventEmitter = (event: AgentEvent) => void;
 
+/** Snapshot of active tools projected for a single round of the tool loop. */
+export interface RoundToolsSnapshot {
+  availableTools: readonly ChatCompletionTool[];
+  handlers: Readonly<Record<string, ToolHandler>>;
+  toolConcurrency?: Readonly<Record<string, number>>;
+  toolStreaming?: Readonly<Record<string, ToolStreamPolicy>>;
+  toolMaxResultTokens?: Readonly<Record<string, number>>;
+}
+
 /** Everything the tool loop needs for one turn. */
 export type ToolLoopOptions = ToolExecutionDependencies & {
   /** Provider client, or anything with the same `chat` surface. */
@@ -270,6 +279,14 @@ export type ToolLoopOptions = ToolExecutionDependencies & {
   messages: readonly ChatCompletionMessageParam[];
   /** Tool definitions offered to the model. */
   availableTools: readonly ChatCompletionTool[];
+  /**
+   * Optional per-round tool projection hook.
+   *
+   * When provided, evaluated at the start of every round so newly activated
+   * capabilities (such as on-demand Agent Skills) can dynamically expose
+   * additional tools and handlers mid-turn without rebuilding the loop.
+   */
+  resolveRoundTools?: (round: number) => RoundToolsSnapshot;
   /** Sampling for tool-decision rounds. */
   tools: Tools;
   /** Sampling for the final answer. */

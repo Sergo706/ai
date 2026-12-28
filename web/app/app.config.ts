@@ -66,7 +66,7 @@ export default defineAppConfig({
     },
   },
   navigation: {
-    sub: "header",
+    sub: "aside",
   },
   github: {
     url: "https://github.com/Sergo706/ai",

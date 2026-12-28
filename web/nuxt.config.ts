@@ -136,6 +136,12 @@ export default defineNuxtConfig({
             href: "/tools/mcp-tools",
           },
           {
+            title: "Agent Skills",
+            description:
+              "Equip agents with standard `agentskills.io` `SKILL.md` directories and inline `SkillSpec` playbooks. Supports progressive `on-demand` or `eager` disclosure, path-sandboxed `references/` and `assets/` parsing with vision image forwarding, skill-unlocked `ToolSpec` tools, opt-in `createLocalScriptRunner()` execution, live `agent.skills.refresh()`, and per-turn overrides.",
+            href: "/skills",
+          },
+          {
             title: "Streaming & SSE",
             description:
               "Typed Server-Sent Events wire helpers, heartbeat streams for agents, workflows, and custom application data, custom event augmentation, out-of-band event sinks, trace collection, abort control, and composable low-level chat pipelines.",
@@ -254,7 +260,7 @@ export default defineNuxtConfig({
     full: {
       title: "Riavzon AI Full Documentation",
       description:
-        "Comprehensive documentation for the @riavzon/ai agent runtime: agents, tool calling, MCP, RAG, workflow agents, and the durable run system.",
+        "Comprehensive documentation for the @riavzon/ai agent runtime: agents, tool calling, MCP, Agent Skills, RAG, workflow agents, and the durable run system.",
     },
   },
   mdc: {
@@ -280,6 +286,8 @@ export default defineNuxtConfig({
         "yml",
         "diff",
         "mdc",
+        "md",
+        "xml",
         "html",
         "css",
       ],

@@ -31,6 +31,7 @@ import type {
 export function composeMessages(args: {
   systemInstructions: string;
   userContext: string;
+  skillsContext?: string;
   history: readonly ChatCompletionMessageParam[];
   message: string | ChatCompletionContentPart[];
 }): ChatCompletionMessageParam[] {
@@ -38,6 +39,12 @@ export function composeMessages(args: {
   const systemParts: string[] = [];
   if (baseSystem.trim().length > 0) {
     systemParts.push(baseSystem);
+  }
+  if (
+    args.skillsContext !== undefined &&
+    args.skillsContext.trim().length > 0
+  ) {
+    systemParts.push(args.skillsContext.trim());
   }
 
   let historyStart = 0;

@@ -5,6 +5,11 @@ import type { AllowedAudioMime } from "../utils/parseAudioFiles";
 import type { ToolConfirmationFn, ToolSpec } from "../tools/toolRegistry";
 import type { CommonTools } from "../tools/common-tools-handlers/specs";
 import type { McpServerConfig, McpToolset } from "../tools/mcp";
+import type {
+  SkillOptions,
+  SkillToolset,
+  TurnSkillInput,
+} from "../skills/types";
 import type { TraceExtension } from "../chat/traceCollector";
 import type { Compaction, HistoryMessage } from "../types/Compaction";
 import type { SseFrame } from "../types/Chat";
@@ -486,6 +491,8 @@ export interface AgentConfig<TMeta = unknown> {
   systemInstructions: string;
   /** Tools the model may call. */
   tools?: ToolOptions<TMeta>;
+  /** Reusable `agentskills.io` skills loaded from directories or inline specs. */
+  skills?: SkillOptions<TMeta>;
   /** Where turns are stored. Omit to keep the agent stateless. */
   conversation?: ConversationOptions;
   /** Run tracking, leasing and event log. Requires `conversation.persist`. */
@@ -601,6 +608,8 @@ export interface ChatInput<TMeta = unknown> {
   model?: Partial<Omit<ModelOptions, "request">>;
   /** Request-scoped fields for this turn's tool factories. */
   meta?: Partial<TMeta>;
+  /** Per-turn skill overrides (e.g. slash-command activation, filtering, or ephemeral extra skills). */
+  skills?: TurnSkillInput<TMeta>;
   /**
    * Per-turn confirmation callback for tools with `requireConfirmation` that
    * do not define their own per-tool `spec.onConfirm`.
@@ -713,6 +722,11 @@ export interface Agent<TMeta = unknown> {
    * no MCP servers are configured.
    */
   readonly mcp?: McpToolset;
+  /**
+   * Loaded {@link SkillToolset} when `skills` is configured, or `undefined`
+   * when no agent-level skills are configured.
+   */
+  readonly skills?: SkillToolset<TMeta>;
   /** The resolved config, for a host that assembles its own loop with it. */
   readonly config: AgentConfig<TMeta>;
 }

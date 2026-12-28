@@ -6,6 +6,7 @@ export * from "./db";
 export * from "./models";
 export * from "./rag";
 export * from "./runs";
+export * from "./skills";
 export * from "./tools";
 export * from "./types";
 export * from "./utils";

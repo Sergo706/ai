@@ -29,6 +29,7 @@ import {
 | [Agents](/api-reference/agents)                       | `createAgent()`, turn inputs, turn results, attachment options, and agent configuration types. |
 | [Tools](/api-reference/tools)                         | Core tool-loop and registry exports, tool media, mid-turn context guard, and schemas. |
 | [MCP](/api-reference/mcp)                             | `createMcpToolset()`, transport configs, auth, progress, elicitation, caching, and health.     |
+| [Agent Skills](/api-reference/skills)                 | `loadSkillFromDir()`, `loadSkillsFromDir()`, `createLocalScriptRunner()`, toolsets, and types. |
 | [Streaming & SSE](/api-reference/sse)                 | SSE framing, stream builders, event sinks, tracing, abort control, and low-level chat helpers. |
 | [RAG](/api-reference/rag)                             | `generateEmbedding()`, `generateMatchingEmbedding()`, `prepareScrape()`, adaptive filtering.   |
 | [Workflow Agents](/api-reference/workflow-agents)     | `AgenticWorkflowLoop`, `WorkflowState`, `WorkflowAbortedError`, budgets, and adapter types.    |
@@ -48,6 +49,9 @@ import {
   :::
   :::card{title="MCP" icon="i-lucide-plug" to="/api-reference/mcp"}
   `createMcpToolset()`, HTTP and stdio configs, auth strategies, elicitation, caching, and health checks.
+  :::
+  :::card{title="Agent Skills" icon="i-lucide-book-marked" to="/api-reference/skills"}
+  `loadSkillFromDir()`, `loadSkillsFromDir()`, `createLocalScriptRunner()`, `SkillSpec`, and turn bindings.
   :::
   :::card{title="Streaming & SSE" icon="i-lucide-radio" to="/api-reference/sse"}
   SSE encoders, stream builders, `TraceCollector`, `createRequestAbort()`, and chat pipeline helpers.

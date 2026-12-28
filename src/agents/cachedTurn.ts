@@ -24,6 +24,7 @@ export async function cachedTurn<TStructured>(args: {
   conversationId: number | undefined;
   userId?: string;
   hasFiles: boolean;
+  skipCache?: boolean;
   message: string;
   embedding?: number[];
   log: Logger;
@@ -35,13 +36,14 @@ export async function cachedTurn<TStructured>(args: {
     conversationId,
     userId,
     hasFiles,
+    skipCache,
     message,
     log,
     run,
     runName,
   } = args;
   if (options === undefined || conversationId === undefined) return null;
-  if (hasFiles) return null;
+  if (hasFiles || skipCache === true) return null;
 
   const embedding =
     args.embedding ?? (await generateMatchingEmbedding(message));

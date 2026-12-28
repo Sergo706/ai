@@ -35,11 +35,21 @@ export async function buildHistoryMessages(args: {
   conversationId: number | undefined;
   client: ToolLoopClient;
   model: ModelOptions;
+  onWatermark?: (throughMessageId: number | null) => void;
 }): Promise<ChatCompletionMessageParam[]> {
-  const { history, state, compaction, conversationId, client, model } = args;
+  const {
+    history,
+    state,
+    compaction,
+    conversationId,
+    client,
+    model,
+    onWatermark,
+  } = args;
   const replay = replayOptionsFor(model);
 
   if (compaction === undefined) {
+    onWatermark?.(state.throughMessageId);
     return history.flatMap((message) => historyToMessages(message, replay));
   }
 
@@ -58,6 +68,7 @@ export async function buildHistoryMessages(args: {
     })(outcome.update);
   }
 
+  onWatermark?.(outcome.update.throughMessageId);
   return outcome.messages;
 }
 

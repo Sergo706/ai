@@ -22,6 +22,7 @@ Use these complete, copy-pasteable applications to see how `@riavzon/ai` primiti
 | [Multi-Tenant RAG Server](/examples/multi-tenant-rag-server)              | Upload-to-chat and crawl-filter-persist RAG server with tenant-scoped `search_db` and `get_document`.    | PostgreSQL + OpenAI key         |
 | [Research Workflow Agent](/examples/research-workflow)                    | 5-file `AgenticWorkflowLoop` combining local vector search, web extraction, critic review, and SSE.      | PostgreSQL/SQLite + search API  |
 | [Durable Workflow Runner](/examples/durable-workflow-runner)              | 11-file production Run System layout with boot sequencing, named/kind resumers, and HTTP control routes. | PostgreSQL + Redis + OpenAI key |
+| [Skills-Enabled Agent](/examples/skills-enabled-agent)                    | Interactive CLI assistant combining `SKILL.md`, bundled references and scripts, unlocked tools, `/skill` activation, and live reload. | SQLite file + OpenAI API key    |
 
 ## Browse all examples
 
@@ -49,5 +50,8 @@ Use these complete, copy-pasteable applications to see how `@riavzon/ai` primiti
   :::
   :::card{title="Durable Workflow Runner" icon="i-lucide-git-branch" to="/examples/durable-workflow-runner"}
   Wire boot recovery, named and dedicated-kind resumers, shared `runWorkflow()` runners, and control endpoints.
+  :::
+  :::card{title="Skills-Enabled Agent" icon="i-lucide-book-marked" to="/examples/skills-enabled-agent"}
+  Load `SKILL.md` playbooks on demand with bundled references, scripts, dynamic `cwd`, skill-unlocked tools, and live `refresh()`.
   :::
 ::
