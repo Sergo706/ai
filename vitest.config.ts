@@ -21,7 +21,7 @@ export default defineConfig({
   test: {
     watch: false,
     coverage: {
-      enabled: false,
+      enabled: true,
       reporter: ["html", "text-summary"],
       cleanOnRerun: true,
       include: ["src/**/*.ts"],
