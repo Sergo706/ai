@@ -8,6 +8,7 @@ import {
   contentToToolResult,
   resolveContentParsers,
 } from "./contentParser";
+import { normalizeMcpInputSchema } from "./normalizeInputSchema";
 import {
   cacheableRequestOptionsFor,
   requestOptionsFor,
@@ -67,7 +68,7 @@ export async function readServerTools(
           name: functionName(config, tool.name),
           description:
             tool.description ?? `${config.namespace ?? "mcp"}: ${tool.name}`,
-          parameters: tool.inputSchema,
+          parameters: normalizeMcpInputSchema(tool.inputSchema),
         },
       };
 
