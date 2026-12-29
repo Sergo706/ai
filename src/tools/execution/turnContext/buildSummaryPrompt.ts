@@ -60,9 +60,10 @@ export function buildSummaryPrompt(
     : "";
 
   return `${header}Merge the existing working summary (if any) with the new tool-execution rounds below into one concise, factual working summary for continuing the current task.
-- Preserve concrete facts, IDs, file paths, figures, URLs, and verified findings
+- Preserve the current goal, active plan, and exact remaining steps to complete the task
+- Preserve exact file paths created, modified, or inspected, plus key exported symbol names, types, and function signatures
+- Preserve concrete facts, IDs, durations/figures, URLs, and verified findings
 - Preserve failed tool attempts and constraints so they are not repeated
-- Preserve what still needs to be done to answer the user
 - Do not invent anything not present in the tool outputs
 
 New tool rounds:

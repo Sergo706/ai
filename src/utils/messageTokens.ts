@@ -109,6 +109,10 @@ export function estimateMessageTokens(
     }
   }
 
+  if (typeof record.reasoning_content === "string") {
+    chars += record.reasoning_content.length;
+  }
+
   if (typeof record.name === "string") chars += record.name.length;
 
   return Math.ceil(chars / CHARS_PER_TOKEN) + MESSAGE_OVERHEAD_TOKENS;

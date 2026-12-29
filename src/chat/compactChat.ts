@@ -33,6 +33,26 @@ function toMessage(message: HistoryMessage): ChatCompletionMessageParam {
   return { role: "assistant", content: message.message };
 }
 
+function storedReasoningText(
+  trace: HistoryMessage["trace"],
+): string | undefined {
+  const rounds = trace?.reasoning;
+  if (!rounds || rounds.length === 0) return undefined;
+  const text = rounds
+    .map((entry) => entry.text.trim())
+    .filter((part) => part.length > 0)
+    .join("\n\n");
+  return text.length > 0 ? text : undefined;
+}
+
+function withReasoning<T extends ChatCompletionMessageParam>(
+  message: T,
+  reasoning: string | undefined,
+): T {
+  if (reasoning === undefined) return message;
+  return { ...message, reasoning_content: reasoning };
+}
+
 /**
  * One stored message as provider messages.
  *
@@ -48,8 +68,15 @@ export function historyToMessages(
 ): ChatCompletionMessageParam[] {
   if (message.role !== "assistant") return [toMessage(message)];
 
+  const reasoning =
+    options.includeReasoning === true
+      ? storedReasoningText(message.trace)
+      : undefined;
+
   const steps = message.trace?.steps ?? [];
-  if (steps.length === 0) return [toMessage(message)];
+  if (steps.length === 0) {
+    return [withReasoning(toMessage(message), reasoning)];
+  }
 
   const toolMessages: ChatCompletionMessageParam[] = [];
   const toolImages: ToolMediaImage[] = [];
@@ -84,18 +111,21 @@ export function historyToMessages(
   }
 
   const messages: ChatCompletionMessageParam[] = [
-    {
-      role: "assistant",
-      content: null,
-      tool_calls: steps.map((step) => ({
-        id: step.id,
-        type: "function" as const,
-        function: {
-          name: step.name,
-          arguments: JSON.stringify(step.args ?? {}),
-        },
-      })),
-    },
+    withReasoning(
+      {
+        role: "assistant",
+        content: null,
+        tool_calls: steps.map((step) => ({
+          id: step.id,
+          type: "function" as const,
+          function: {
+            name: step.name,
+            arguments: JSON.stringify(step.args ?? {}),
+          },
+        })),
+      },
+      reasoning,
+    ),
     ...toolMessages,
   ];
 

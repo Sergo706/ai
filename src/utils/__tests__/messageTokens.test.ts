@@ -136,6 +136,17 @@ describe("estimateMessageTokens", () => {
     expect(estimateMessageTokens(message)).toBe(8);
   });
 
+  it("counts reasoning_content on assistant messages", () => {
+    const message = {
+      role: "assistant",
+      content: null,
+      reasoning_content: "a".repeat(36),
+    } as unknown as ChatCompletionMessageParam;
+
+    // 36 chars / 3.6 = 10 tokens + 4 overhead.
+    expect(estimateMessageTokens(message)).toBe(14);
+  });
+
   it("handles a message with no content at all", () => {
     expect(estimateMessageTokens({ role: "assistant", content: null })).toBe(4);
   });

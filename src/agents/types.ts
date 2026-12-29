@@ -16,6 +16,7 @@ import type { SseFrame } from "../types/Chat";
 import type { MessageTrace, RunKind } from "../db/schema";
 import type {
   ModelBodyOptions,
+  PreserveReasoningMode,
   ThinkingEffort,
   ToolLoopContextOptions,
 } from "../types/ToolExecutionTypes";
@@ -89,6 +90,13 @@ export interface ModelOptions {
      * @default 20
      */
     maxCalls?: number;
+    /**
+     * Preserve provider-emitted `reasoning_content` across tool rounds (`true`
+     * / `"turn"`) or across uncompacted turns (`"history"`).
+     *
+     * @default false
+     */
+    preserveReasoning?: PreserveReasoningMode;
     context?: ToolLoopContextOptions;
     /** Binary media handling for tool results. Every branch defaults to off. */
     media?: ToolLoopMediaOptions;

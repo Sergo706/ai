@@ -11,11 +11,16 @@ import type { AgentConfig, ModelOptions } from "./types";
 
 function replayOptionsFor(model: ModelOptions): HistoryReplayOptions {
   const images = model.tools?.media?.images;
-  if (images?.enabled !== true) return {};
+  const includeReasoning = model.tools?.preserveReasoning === "history";
   return {
-    includeToolImages: true,
-    maxToolImagesPerTurn: images.maxImagesPerTurn,
-    imageDetail: images.detail,
+    ...(images?.enabled === true
+      ? {
+          includeToolImages: true,
+          maxToolImagesPerTurn: images.maxImagesPerTurn,
+          imageDetail: images.detail,
+        }
+      : {}),
+    ...(includeReasoning ? { includeReasoning: true } : {}),
   };
 }
 

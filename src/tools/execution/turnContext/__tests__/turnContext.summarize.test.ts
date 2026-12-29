@@ -72,7 +72,7 @@ describe("prepareTurnMessages — first summary", () => {
     expect(calls).toStrictEqual([
       {
         prompt: buildSummaryPrompt(null, [rounds[0]], 2_000, 1),
-        options: { maxTokens: 2_048, temperature: 0.2 },
+        options: { maxTokens: 4_096, temperature: 0.2 },
       },
     ]);
     const expected: ChatCompletionMessageParam[] = [
@@ -157,7 +157,7 @@ describe("prepareTurnMessages — first summary", () => {
     );
 
     expect(calls[0]?.options).toStrictEqual({
-      maxTokens: 2_048,
+      maxTokens: 4_096,
       temperature: 0.2,
     });
   });
@@ -220,7 +220,7 @@ describe("prepareTurnMessages — rolling summary", () => {
     expect(calls).toStrictEqual([
       {
         prompt: buildSummaryPrompt("old", [rounds[1]], 2_400, 1),
-        options: { maxTokens: 2_048, temperature: 0.2 },
+        options: { maxTokens: 4_096, temperature: 0.2 },
       },
     ]);
     expect(result.summaryState).toStrictEqual({
@@ -239,7 +239,7 @@ describe("prepareTurnMessages — rolling summary", () => {
     });
   });
 
-  it("reuses a summary that already covers every older round without calling the model", async () => {
+  it("reuses a summary that already fits the budget quietly without calling the model or onCompact", async () => {
     const rounds = bigRounds(3, 50);
     const { summarize } = makeSummarizer("unused");
     const onCompact = vi.fn();
@@ -261,26 +261,13 @@ describe("prepareTurnMessages — rolling summary", () => {
       ...flattenRounds(rounds.slice(1)),
     ];
     expect(summarize).not.toHaveBeenCalled();
-    expect(result.messages).toStrictEqual(expected);
-    expect(result.summaryState).toStrictEqual({
-      throughRound: 0,
-      text: "known",
+    expect(result).toStrictEqual({
+      messages: expected,
+      estimatedTokens: raw(expected),
+      summaryState: { throughRound: 0, text: "known" },
+      compactionInfo: null,
     });
-    // The prompt differs from the verbatim transcript, so the change is reported.
-    const info = {
-      round: 3,
-      strategy: "summarize",
-      tokensBefore: raw([...makeBaseMessages(), ...flattenRounds(rounds)]),
-      tokensAfter: raw(expected),
-      effectiveBudget: 100_000,
-      prunedRounds: 0,
-      summarizedThroughRound: 0,
-      droppedHistoryMessages: 0,
-      droppedToolRounds: 0,
-      truncatedResults: 0,
-    };
-    expect(result.compactionInfo).toStrictEqual(info);
-    expect(onCompact).toHaveBeenCalledWith(info);
+    expect(onCompact).not.toHaveBeenCalled();
   });
 
   it("keeps folding rounds into the summary until the prompt fits", async () => {
@@ -369,8 +356,12 @@ describe("prepareTurnMessages — summary failures", () => {
       strategy: "prune",
       prunedRounds: 1,
       summarizedThroughRound: null,
+      fallbackReason: "empty_summary",
     });
-    expect(libLog.warn).not.toHaveBeenCalled();
+    expect(libLog.warn).toHaveBeenCalledWith(
+      { round: 0 },
+      "[tools] Mid-turn summary returned empty text; falling back to pruning",
+    );
   });
 
   it("logs and falls back to pruning when the summary call throws", async () => {
@@ -401,6 +392,10 @@ describe("prepareTurnMessages — summary failures", () => {
       ...flattenRounds(rounds.slice(1)),
     ]);
     expect(result.summaryState).toBe(null);
+    expect(result.compactionInfo).toMatchObject({
+      strategy: "prune",
+      fallbackReason: "provider_error",
+    });
   });
 
   it("rethrows as RequestAbortedError when the turn was aborted", async () => {

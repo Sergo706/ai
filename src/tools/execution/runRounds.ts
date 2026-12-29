@@ -87,7 +87,25 @@ export async function runToolRounds(
       },
       { ...(signal === undefined ? {} : { signal }) },
     );
-    return completion.choices.at(0)?.message.content ?? "";
+    const choice = completion.choices.at(0);
+    const text = choice?.message.content ?? "";
+    if (text.trim().length === 0) {
+      const msg = choice?.message as
+        | (Record<string, unknown> & { reasoning_content?: string | null })
+        | undefined;
+      const reasoning = msg?.reasoning_content;
+      log().warn(
+        {
+          model: summaryOptions.model ?? model,
+          finishReason: choice?.finish_reason ?? null,
+          hadReasoning:
+            typeof reasoning === "string" && reasoning.trim().length > 0,
+          maxTokens: summaryOptions.maxTokens,
+        },
+        "[tools] Mid-turn summarizer returned empty content",
+      );
+    }
+    return text;
   };
 
   const prepare = async (
@@ -255,9 +273,19 @@ export async function runToolRounds(
       ids.add(call.id);
     }
 
+    const keepIntraTurnReasoning =
+      tools.preserveReasoning === true ||
+      tools.preserveReasoning === "turn" ||
+      tools.preserveReasoning === "history";
+
     const assistantMessage: ToolRoundRecord["assistantMessage"] = {
       role: "assistant",
       content: outcome.content || null,
+      ...(keepIntraTurnReasoning &&
+      outcome.reasoningContent !== undefined &&
+      outcome.reasoningContent.length > 0
+        ? { reasoning_content: outcome.reasoningContent }
+        : {}),
       tool_calls: toolCalls.map((call) => ({
         id: call.id,
         type: "function" as const,

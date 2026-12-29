@@ -19,6 +19,18 @@ export interface Chat {
   maxTokens: number;
 }
 
+/**
+ * Controls whether provider-emitted `reasoning_content` is echoed back on
+ * assistant messages.
+ *
+ * - `false` (default): never echoes `reasoning_content`.
+ * - `true` or `"turn"`: echoes `reasoning_content` across tool rounds within
+ *   the same turn and strips it on pruned rounds and new user turns.
+ * - `"history"`: echoes `reasoning_content` intra-turn and also replays
+ *   persisted `trace.reasoning` across uncompacted conversation turns.
+ */
+export type PreserveReasoningMode = boolean | "turn" | "history";
+
 /** Sampling settings for the rounds that may call tools. */
 export interface Tools {
   /** Temperature for tool-decision rounds. */
@@ -37,6 +49,13 @@ export interface Tools {
    * @default 20
    */
   maxCalls?: number;
+  /**
+   * Preserve provider-emitted `reasoning_content` across tool rounds (`true` /
+   * `"turn"`) or across uncompacted turns (`"history"`).
+   *
+   * @default false
+   */
+  preserveReasoning?: PreserveReasoningMode;
   /** Binary media handling for tool results. Every branch defaults to off. */
   media?: ToolLoopMediaOptions;
 }
@@ -339,6 +358,7 @@ export type RoundOutcome =
       content: string;
       calls: AssembledCall[];
       promptTokens?: number;
+      reasoningContent?: string;
     };
 
 /** What the tool loop produced. */
@@ -353,13 +373,17 @@ export interface ToolLoopResult {
 
 /** Tuning for mid-turn rolling summaries when `context.summarize` is enabled. */
 export interface ToolContextSummaryOptions {
-  /** Max output tokens for each mid-turn summary call. Default: 2048. */
+  /** Max output tokens for each mid-turn summary call. Default: 4096. */
   maxTokens?: number;
   /** Sampling temperature for the summary call. Default: 0.2. */
   temperature?: number;
   /** Optional model override for summarization. Defaults to the loop model. */
   model?: string;
 }
+
+/** Reason why a `summarize: true` pass fell back to deterministic pruning. */
+export type ToolContextSummaryFallbackReason =
+  "empty_summary" | "provider_error";
 
 /** Report emitted through `ToolLoopContextOptions.onCompact`. */
 export interface ToolContextCompactionInfo {
@@ -373,6 +397,8 @@ export interface ToolContextCompactionInfo {
   droppedHistoryMessages: number;
   droppedToolRounds: number;
   truncatedResults: number;
+  /** Present when `context.summarize` failed or returned blank and fell back to pruning. */
+  fallbackReason?: ToolContextSummaryFallbackReason;
 }
 
 /**

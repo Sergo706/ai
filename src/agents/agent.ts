@@ -331,6 +331,9 @@ export async function buildAgent<TMeta = unknown>(
         ...(model.tools?.maxCalls === undefined
           ? {}
           : { maxCalls: model.tools.maxCalls }),
+        ...(model.tools?.preserveReasoning === undefined
+          ? {}
+          : { preserveReasoning: model.tools.preserveReasoning }),
         ...(model.tools?.context === undefined
           ? {}
           : {

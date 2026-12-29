@@ -4,12 +4,24 @@ import { ToolRoundRecord } from "./types";
 import { contentText, PRUNE_MIN_TOKENS } from "./utils";
 import { estimateTextTokens } from "~~/src/utils";
 
+function assistantWithoutReasoning(
+  msg: ToolRoundRecord["assistantMessage"],
+): ToolRoundRecord["assistantMessage"] {
+  const raw = msg as unknown as Record<string, unknown>;
+  if (!("reasoning_content" in raw)) return msg;
+  const copy = { ...raw };
+  delete copy.reasoning_content;
+  return copy as unknown as ToolRoundRecord["assistantMessage"];
+}
+
 export function pruneRound(
   record: ToolRoundRecord,
   charsPerToken: number,
   protectedToolNames?: ReadonlySet<string>,
 ): ChatCompletionMessageParam[] {
-  const out: ChatCompletionMessageParam[] = [record.assistantMessage];
+  const out: ChatCompletionMessageParam[] = [
+    assistantWithoutReasoning(record.assistantMessage),
+  ];
   for (const entry of record.toolMessages) {
     if (protectedToolNames?.has(entry.toolName)) {
       out.push(entry.message);

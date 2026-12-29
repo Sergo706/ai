@@ -1,24 +1,22 @@
 import { ChatCompletionMessageParam } from "openai/resources";
 import {
-  MidTurnSummaryState,
   PrepareTurnMessagesInput,
   PrepareTurnMessagesResult,
   RenderedTurn,
-  ResolvedSummaryOptions,
 } from "./types";
 import { validateToolLoopContext } from "./validateToolLoopContext";
 import { DEFAULT_CHARS_PER_TOKEN, estimateMessagesTokens } from "~~/src/utils";
 import {
   DEFAULT_CONTEXT_RESERVE_TOKENS,
   DEFAULT_KEEP_RECENT_ROUNDS,
-  DEFAULT_SUMMARY_MAX_TOKENS,
-  DEFAULT_SUMMARY_TEMPERATURE,
   flattenRounds,
   MAX_CALIBRATION,
+  MAX_SUMMARY_EXCERPT_TOKENS,
+  selectInitialKeepCount,
 } from "./utils";
 import {
   ToolContextCompactionInfo,
-  ToolLoopContextOptions,
+  ToolContextSummaryFallbackReason,
 } from "~~/src/types";
 import { buildSummaryPrompt } from "./buildSummaryPrompt";
 import { RequestAbortedError } from "../errors";
@@ -27,63 +25,14 @@ import { pruneRound } from "./pruneRound";
 import {
   collectPinnedProtectedOutputs,
   groupHasProtectedTool,
-  type PinnedProtectedOutput,
 } from "./protectedTools";
+import {
+  buildCarriedSummaryMessages,
+  buildSummaryBridge,
+  resolveSummaryOptions,
+} from "./summaryBridge";
 import { truncateKeptRoundResults } from "./truncateKeptRoundResults";
 import { trimBaseMessagesToBudget } from "./trimBaseMessagesToBudget";
-
-function resolveSummaryOptions(
-  summarize: ToolLoopContextOptions["summarize"],
-): ResolvedSummaryOptions | null {
-  if (!summarize) return null;
-  if (summarize === true) {
-    return {
-      maxTokens: DEFAULT_SUMMARY_MAX_TOKENS,
-      temperature: DEFAULT_SUMMARY_TEMPERATURE,
-    };
-  }
-  return {
-    maxTokens: summarize.maxTokens ?? DEFAULT_SUMMARY_MAX_TOKENS,
-    temperature: summarize.temperature ?? DEFAULT_SUMMARY_TEMPERATURE,
-    ...(summarize.model === undefined ? {} : { model: summarize.model }),
-  };
-}
-
-function buildSummaryBridge(
-  summary: MidTurnSummaryState,
-  hasFollowing: boolean,
-  pinnedOutputs: readonly PinnedProtectedOutput[] = [],
-): ChatCompletionMessageParam[] {
-  const bridge: ChatCompletionMessageParam[] = [
-    {
-      role: "assistant",
-      // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-      content: `[Mid-turn working summary through round ${summary.throughRound + 1}]\n${summary.text}`,
-    },
-  ];
-  if (pinnedOutputs.length > 0) {
-    const pinnedBody = pinnedOutputs
-      .map(
-        (item) =>
-          // eslint-disable-next-line @typescript-eslint/restrict-template-expressions
-          `[Pinned verbatim output of "${item.toolName}" from round ${item.round + 1}]\n${item.content}`,
-      )
-      .join("\n\n");
-    bridge.push({
-      role: "user",
-      content: hasFollowing
-        ? `[System Note: Pinned tool outputs preserved verbatim from earlier rounds:]\n\n${pinnedBody}\n\n[System Note: Continue the task above using the working summary, the pinned outputs, and the verbatim tool rounds below.]`
-        : `[System Note: Pinned tool outputs preserved verbatim from earlier rounds:]\n\n${pinnedBody}`,
-    });
-  } else if (hasFollowing) {
-    bridge.push({
-      role: "user",
-      content:
-        "[System Note: Continue the task above using the working summary and the verbatim tool rounds below.]",
-    });
-  }
-  return bridge;
-}
 
 /**
  * Prepare the message list for the next provider call within a stateless
@@ -144,7 +93,7 @@ export async function prepareTurnMessages(
     ...flattenRounds(rounds),
     ...trailingMessages,
   ];
-  const tokensBefore = estimate(verbatim);
+  let tokensBefore = estimate(verbatim);
 
   let summaryState = input.summaryState;
   let compactionApplied = false;
@@ -155,14 +104,36 @@ export async function prepareTurnMessages(
   let truncatedResults = 0;
   let droppedHistoryMessages = 0;
   let droppedToolRounds = 0;
+  let fallbackReason: ToolContextSummaryFallbackReason | undefined;
 
-  if (summaryState === null && tokensBefore <= effectiveBudget) {
-    return {
-      messages: verbatim,
-      estimatedTokens: tokensBefore,
-      summaryState: null,
-      compactionInfo: null,
-    };
+  if (summaryState === null) {
+    if (tokensBefore <= effectiveBudget) {
+      return {
+        messages: verbatim,
+        estimatedTokens: tokensBefore,
+        summaryState: null,
+        compactionInfo: null,
+      };
+    }
+  } else {
+    const carried = summaryState;
+    const carriedMessages = buildCarriedSummaryMessages({
+      baseMessages,
+      rounds,
+      trailingMessages,
+      summary: carried,
+      protectedToolNames,
+    });
+    const carriedTokens = estimate(carriedMessages);
+    if (carriedTokens <= effectiveBudget) {
+      return {
+        messages: carriedMessages,
+        estimatedTokens: carriedTokens,
+        summaryState: carried,
+        compactionInfo: null,
+      };
+    }
+    tokensBefore = carriedTokens;
   }
 
   const render = async (keepCount: number): Promise<RenderedTurn> => {
@@ -185,9 +156,9 @@ export async function prepareTurnMessages(
 
       if (lastOlder.round > already) {
         try {
-          const maxExcerptTokens = Math.max(
-            1_024,
-            Math.floor(effectiveBudget * 0.4),
+          const maxExcerptTokens = Math.min(
+            MAX_SUMMARY_EXCERPT_TOKENS,
+            Math.max(1_024, Math.floor(effectiveBudget * 0.4)),
           );
           const prompt = buildSummaryPrompt(
             summaryState?.text ?? null,
@@ -199,11 +170,19 @@ export async function prepareTurnMessages(
           if (summaryText.length > 0) {
             summaryState = { throughRound: lastOlder.round, text: summaryText };
             summarizedThroughRound = lastOlder.round;
+            fallbackReason = undefined;
             compactionApplied = true;
             strategy = "summarize";
+          } else {
+            fallbackReason = "empty_summary";
+            getConfiguration().logger.warn(
+              { round: roundIndex },
+              "[tools] Mid-turn summary returned empty text; falling back to pruning",
+            );
           }
         } catch (err) {
           if (input.signal?.aborted) throw new RequestAbortedError();
+          fallbackReason = "provider_error";
           getConfiguration().logger.warn(
             { err, round: roundIndex },
             "[tools] Mid-turn summary failed; falling back to pruning",
@@ -278,9 +257,25 @@ export async function prepareTurnMessages(
     ...trailingMessages,
   ];
 
-  let rendered = await render(Math.min(keepRecentRounds, rounds.length));
+  const initialKeep = selectInitialKeepCount({
+    rounds,
+    keepRecentRounds,
+    throughRound: summaryState?.throughRound ?? null,
+    effectiveBudget,
+    charsPerToken,
+    calibration,
+  });
+
+  let rendered = await render(initialKeep);
   let candidate = buildCandidate(rendered);
   let estimated = estimate(candidate);
+
+  // Step down from an expanded token-budgeted tail to the configured floor first.
+  if (estimated > effectiveBudget && rendered.kept.length > keepRecentRounds) {
+    rendered = await render(Math.min(keepRecentRounds, rounds.length));
+    candidate = buildCandidate(rendered);
+    estimated = estimate(candidate);
+  }
 
   // Shrink keepRecentRounds to 1, then fold all rounds.
   while (estimated > effectiveBudget && rendered.kept.length > 1) {
@@ -374,6 +369,7 @@ export async function prepareTurnMessages(
       droppedHistoryMessages,
       droppedToolRounds,
       truncatedResults,
+      ...(fallbackReason === undefined ? {} : { fallbackReason }),
     };
     context.onCompact?.(compactionInfo);
   }

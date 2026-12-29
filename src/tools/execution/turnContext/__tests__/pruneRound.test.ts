@@ -88,4 +88,25 @@ describe("pruneRound", () => {
     pruneRound(record, 1);
     expect(record).toStrictEqual(snapshot);
   });
+
+  it("strips reasoning_content from pruned assistant messages without mutating the record", () => {
+    const base = makeToolRound(0, [textOfTokens(200)]);
+    const record = {
+      ...base,
+      assistantMessage: {
+        ...base.assistantMessage,
+        reasoning_content: "long chain of thought to reclaim",
+      } as typeof base.assistantMessage,
+    };
+
+    const out = pruneRound(record, 1);
+    expect(
+      "reasoning_content" in (out[0] as unknown as Record<string, unknown>),
+    ).toBe(false);
+    expect(out[0]).toStrictEqual(base.assistantMessage);
+    expect(
+      (record.assistantMessage as unknown as { reasoning_content?: string })
+        .reasoning_content,
+    ).toBe("long chain of thought to reclaim");
+  });
 });

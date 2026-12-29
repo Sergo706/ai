@@ -50,6 +50,7 @@ export async function streamRound(
   const stream = await client.chat.completions.create(requestBody, { signal });
 
   let content = "";
+  let reasoningContent = "";
   let finishReason: string | null = null;
   let promptTokens: number | undefined;
   const partials = new Map<number, AssembledCall>();
@@ -68,6 +69,7 @@ export async function streamRound(
     };
 
     if (delta.reasoning_content) {
+      reasoningContent += delta.reasoning_content;
       emit?.({ type: "reasoning", round, delta: delta.reasoning_content });
     }
 
@@ -93,6 +95,7 @@ export async function streamRound(
         .sort(([left], [right]) => left - right)
         .map(([, call]) => call),
       ...(promptTokens === undefined ? {} : { promptTokens }),
+      ...(reasoningContent.length > 0 ? { reasoningContent } : {}),
     };
   }
 

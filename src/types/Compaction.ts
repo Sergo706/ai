@@ -79,4 +79,6 @@ export interface HistoryReplayOptions {
   maxToolImagesPerTurn?: number;
   /** Image detail override for replayed images. */
   imageDetail?: ImageDetail;
+  /** Replay stored `trace.reasoning` as `reasoning_content` on assistant messages. Default `false`. */
+  includeReasoning?: boolean;
 }
